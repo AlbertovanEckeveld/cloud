@@ -38,6 +38,12 @@ LOGIN_EXPIRED = "Inloggen is verlopen. Log opnieuw in."
 # session cookie. Holds the challenge between password and code.
 MFA_COOKIE = "__Host-mfa"
 MFA_COOKIE_MAX_AGE = int(service.CHALLENGE_LIFETIME.total_seconds())
+# Where a platform admin without MFA is held, and the only pages they can
+# reach until it is set up (see core.auth.AuthMiddleware).
+MFA_SETUP_URL = "/account/mfa"
+MFA_SETUP_PATHS = frozenset(
+    {"/account/mfa", "/account/mfa/setup", "/account/mfa/confirm", "/logout"}
+)
 COOKIE_MAX_AGE = int(timedelta(days=30).total_seconds())
 
 
@@ -285,7 +291,12 @@ async def _mfa_status_page(
         active = await service.has_totp(conn, user.id)
         codes_left = await service.recovery_codes_left(conn, user.id)
     status_code = 200 if error is None else 400
-    context = {"active": active, "codes_left": codes_left, "error": error}
+    context = {
+        "active": active,
+        "codes_left": codes_left,
+        "required": user.needs_mfa_setup,
+        "error": error,
+    }
     return _page(request, "mfa.html", context, status_code=status_code)
 
 

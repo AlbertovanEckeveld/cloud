@@ -2,6 +2,8 @@
 {% block title %}Tweestapsverificatie{% endblock %}
 {% block content %}
   <h1>Tweestapsverificatie</h1>
+  {% if required %}<p role="alert">Als beheerder moet je tweestapsverificatie
+    instellen voordat je verder kunt.</p>{% endif %}
   {% if error %}<p role="alert">{{ error }}</p>{% endif %}
   {% if active %}
     <p>Tweestapsverificatie staat aan.</p>

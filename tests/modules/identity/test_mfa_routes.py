@@ -2,12 +2,18 @@
 
 import re
 import time
+import uuid
+from collections.abc import AsyncIterator
 
 import pyotp
 import pytest
+import pytest_asyncio
+from psycopg import AsyncConnection
 
 from asgi_support import Response
-from cloud.modules.identity import service
+from cloud.core.config import Secret
+from cloud.modules.identity import passwords, repo, service
+from identity_support import seed_user
 from web_support import PASSWORD, Client, csrf_from
 
 
@@ -18,8 +24,9 @@ def secret_on(page: Response) -> str:
 
 
 async def start_setup(client: Client) -> Response:
-    # The home page always has a form (logout), so always a CSRF token.
-    token = await csrf_from(await client.get("/"))
+    # The status page always has a form, so always a CSRF token; the home
+    # page would redirect an admin who still has to set up MFA.
+    token = await csrf_from(await client.get("/account/mfa"))
     return await client.post("/account/mfa/setup", {"csrf_token": token})
 
 
@@ -319,3 +326,67 @@ async def test_turning_off_when_it_is_off_goes_back(
 
     assert response.status == 303
     assert response.headers["location"] == "/account/mfa"
+
+
+# --- platform admins must set it up ------------------------------------------
+
+
+@pytest_asyncio.fixture
+async def admin_name(migrated_database: Secret) -> AsyncIterator[str]:
+    """A committed platform admin, removed again afterwards: the create-admin
+    tests need a database without any platform admin."""
+    name = f"a{uuid.uuid4().hex[:12]}"
+    url = migrated_database.reveal()
+    async with await AsyncConnection.connect(url) as conn:
+        user = await seed_user(conn, name, platform_admin=True)
+        await repo.set_password_hash(
+            conn, user.id, await passwords.hash_password(PASSWORD)
+        )
+        await conn.commit()
+    try:
+        yield name
+    finally:
+        async with await AsyncConnection.connect(url) as conn:
+            await conn.execute("DELETE FROM users WHERE id = %s", [user.id])
+            await conn.commit()
+
+
+@pytest.mark.asyncio
+async def test_an_admin_without_mfa_is_held_at_setup(
+    client: Client, admin_name: str
+) -> None:
+    await client.login(admin_name)
+
+    home = await client.get("/")
+
+    assert home.status == 303
+    assert home.headers["location"] == "/account/mfa"
+    status = await client.get("/account/mfa")
+    assert status.status == 200
+    assert b"Als beheerder moet je" in status.body
+
+
+@pytest.mark.asyncio
+async def test_an_admin_who_set_it_up_can_go_on(
+    client: Client, admin_name: str
+) -> None:
+    await client.login(admin_name)
+    page = await start_setup(client)
+    codes_page = await confirm(client, page, pyotp.TOTP(secret_on(page)).now())
+    assert codes_page.status == 200  # the recovery codes are shown, not skipped
+
+    assert (await client.get("/")).status == 200
+
+
+@pytest.mark.asyncio
+async def test_an_admin_held_at_setup_can_still_log_out(
+    client: Client, admin_name: str
+) -> None:
+    await client.login(admin_name)
+    status = await client.get("/account/mfa")
+
+    response = await client.post("/logout", {"csrf_token": await csrf_from(status)})
+
+    assert response.status == 303
+    assert response.headers["location"] == "/login"
+    assert "__Host-session" not in client.cookies
