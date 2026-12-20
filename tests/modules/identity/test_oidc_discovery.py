@@ -33,12 +33,20 @@ def test_only_what_is_implemented_is_published() -> None:
 
     assert document["response_types_supported"] == ["code"]
     assert document["response_modes_supported"] == ["query"]
-    assert document["grant_types_supported"] == ["authorization_code"]
+    assert document["grant_types_supported"] == [
+        "authorization_code",
+        "refresh_token",
+    ]
     assert document["code_challenge_methods_supported"] == ["S256"]
     assert document["token_endpoint_auth_methods_supported"] == ["none"]
     assert document["id_token_signing_alg_values_supported"] == ["RS256"]
     assert document["subject_types_supported"] == ["public"]
-    assert document["scopes_supported"] == ["openid", "profile", "email"]
+    assert document["scopes_supported"] == [
+        "openid",
+        "profile",
+        "email",
+        "offline_access",
+    ]
     # Not implemented, and the spec's default for request_uri is true.
     assert document["request_parameter_supported"] is False
     assert document["request_uri_parameter_supported"] is False

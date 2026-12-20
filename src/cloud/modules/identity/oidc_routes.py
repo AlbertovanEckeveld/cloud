@@ -27,6 +27,7 @@ SCOPE_TEXT = {
     "openid": "Wie je bent (een vaste, anonieme code voor je account)",
     "profile": "Je naam en gebruikersnaam",
     "email": "Je e-mailadres",
+    "offline_access": "Toegang houden als je niet bent ingelogd (tot 30 dagen)",
 }
 DECISIONS = {"allow": True, "deny": False}
 FORM_URLENCODED = "application/x-www-form-urlencoded"

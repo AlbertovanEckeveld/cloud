@@ -19,20 +19,27 @@ from cloud.modules.identity.models import OAuthClient
 from cloud.modules.identity.oauth_server import SCOPES_SUPPORTED
 from cloud.modules.identity.service import IdentityError
 
+# offline_access (refresh tokens) only when asked for: long-lived access is
+# a choice, not a default.
+DEFAULT_SCOPES = ("openid", "profile", "email")
+
 
 def main(environ: Mapping[str, str]) -> int:
     try:
         database_url = load_database_url(environ)
         name = input("name (shown on the consent page): ")
         redirect_uris = input("redirect URIs (separated by spaces): ").split()
-        scopes = input(f"scopes [{' '.join(SCOPES_SUPPORTED)}]: ").split()
+        scopes = input(
+            f"scopes, out of {' '.join(SCOPES_SUPPORTED)}"
+            f" [{' '.join(DEFAULT_SCOPES)}]: "
+        ).split()
         first_party = input("first party, no consent page? [y/N]: ").strip() == "y"
         client = asyncio.run(
             _create(
                 database_url.reveal(),
                 name=name,
                 redirect_uris=redirect_uris,
-                scopes=scopes or list(SCOPES_SUPPORTED),
+                scopes=scopes or list(DEFAULT_SCOPES),
                 first_party=first_party,
             )
         )

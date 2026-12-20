@@ -15,10 +15,13 @@ from cloud.modules.identity.models import (
     Membership,
     NewAccessToken,
     NewAuthorizationCode,
+    NewRefreshToken,
     OAuthClient,
     Organization,
     Passkey,
     PasskeyCredential,
+    RefreshToken,
+    RefreshTokenUse,
     Role,
     Status,
     TotpCredential,
@@ -716,14 +719,15 @@ async def insert_access_token(
 ) -> None:
     await conn.execute(
         "INSERT INTO access_tokens (id, token_hash, client_id, user_id, scope,"
-        " expires_at, created_at, updated_at)"
-        " VALUES (%s, %s, %s, %s, %s, now() + %s, now(), now())",
+        " family_id, expires_at, created_at, updated_at)"
+        " VALUES (%s, %s, %s, %s, %s, %s, now() + %s, now(), now())",
         [
             uuid.uuid7(),
             token_hash,
             token.client_id,
             token.user_id,
             token.scope,
+            token.family_id,
             lifetime,
         ],
     )
@@ -743,6 +747,89 @@ async def get_access_token(conn: Conn, token_hash: bytes) -> AccessToken | None:
 
 async def purge_access_tokens(conn: Conn) -> None:
     await conn.execute("DELETE FROM access_tokens WHERE expires_at <= now()")
+
+
+async def insert_refresh_family(
+    conn: Conn, token: NewRefreshToken, lifetime: timedelta
+) -> None:
+    await conn.execute(
+        "INSERT INTO refresh_token_families (id, client_id, user_id, scope,"
+        " auth_time, expires_at, created_at, updated_at)"
+        " VALUES (%s, %s, %s, %s, %s, now() + %s, now(), now())",
+        [
+            token.family_id,
+            token.client_id,
+            token.user_id,
+            token.scope,
+            token.auth_time,
+            lifetime,
+        ],
+    )
+
+
+async def insert_refresh_token(
+    conn: Conn, family_id: uuid.UUID, token_hash: bytes, idle_lifetime: timedelta
+) -> None:
+    """A new token of the family; it never outlives the family itself."""
+    await conn.execute(
+        "INSERT INTO refresh_tokens (id, token_hash, family_id, expires_at,"
+        " created_at, updated_at)"
+        " SELECT %s, %s, id, least(now() + %s, expires_at), now(), now()"
+        " FROM refresh_token_families WHERE id = %s",
+        [uuid.uuid7(), token_hash, idle_lifetime, family_id],
+    )
+
+
+async def find_refresh_token(conn: Conn, token_hash: bytes) -> RefreshTokenUse | None:
+    """The token and its family, locked until commit.
+
+    The lock makes two uses at the same moment take turns: the second one
+    sees the first's mark and counts as a reuse.
+    """
+    cursor = await conn.execute(
+        "SELECT t.used_at IS NOT NULL,"
+        " t.expires_at > now() AND f.expires_at > now() AND f.revoked_at IS NULL,"
+        " f.id, f.client_id, f.user_id, f.scope, f.auth_time"
+        " FROM refresh_tokens t JOIN refresh_token_families f ON f.id = t.family_id"
+        " WHERE t.token_hash = %s FOR UPDATE OF t",
+        [token_hash],
+    )
+    row = await cursor.fetchone()
+    if row is None:
+        return None
+    return RefreshTokenUse(
+        token=RefreshToken(
+            family_id=row[2],
+            client_id=row[3],
+            user_id=row[4],
+            scope=row[5],
+            auth_time=row[6],
+        ),
+        reused=row[0],
+        live=row[1],
+    )
+
+
+async def mark_refresh_token_used(conn: Conn, token_hash: bytes) -> None:
+    await conn.execute(
+        "UPDATE refresh_tokens SET used_at = now() WHERE token_hash = %s",
+        [token_hash],
+    )
+
+
+async def revoke_refresh_family(conn: Conn, family_id: uuid.UUID) -> None:
+    """End the family and every access token that came from it."""
+    await conn.execute(
+        "UPDATE refresh_token_families SET revoked_at = now()"
+        " WHERE id = %s AND revoked_at IS NULL",
+        [family_id],
+    )
+    await conn.execute("DELETE FROM access_tokens WHERE family_id = %s", [family_id])
+
+
+async def purge_refresh_families(conn: Conn) -> None:
+    # Revoked families stay until they expire: a reuse must still be seen.
+    await conn.execute("DELETE FROM refresh_token_families WHERE expires_at <= now()")
 
 
 async def session_started_at(conn: Conn, token_hash: bytes) -> datetime | None:

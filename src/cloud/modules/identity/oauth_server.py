@@ -27,6 +27,7 @@ from typing import Any  # Authlib is untyped; see the module docstring.
 from authlib.oauth2 import AuthorizationServer, OAuth2Error, OAuth2Request
 from authlib.oauth2.rfc6749 import (
     ClientMixin,
+    InvalidGrantError,
     InvalidRequestError,
     OAuth2Payload,
     grants,
@@ -41,13 +42,15 @@ from cloud.modules.identity.models import (
     ClientType,
     NewAccessToken,
     NewAuthorizationCode,
+    NewRefreshToken,
     OAuthClient,
+    RefreshToken,
     Status,
     User,
 )
 from cloud.modules.identity.signing_keys import ALGORITHM
 
-SCOPES_SUPPORTED = ("openid", "profile", "email")
+SCOPES_SUPPORTED = ("openid", "profile", "email", "offline_access")
 S256_LENGTH = 43
 MAX_NONCE_LENGTH = 255  # as the database allows
 CLAIMS_SUPPORTED = (
@@ -68,6 +71,10 @@ CLAIMS_SUPPORTED = (
 ACCESS_TOKEN_LIFETIME = timedelta(minutes=10)
 # The client checks the ID token right away; it is not a session.
 ID_TOKEN_LIFETIME = timedelta(minutes=5)
+# A refresh token unused this long expires; a family ends after its lifetime
+# whatever happens, and then the user logs in again.
+REFRESH_IDLE_LIFETIME = timedelta(days=14)
+REFRESH_FAMILY_LIFETIME = timedelta(days=30)
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,11 +102,14 @@ class Context:
     auth_time: datetime | None = None
     nonce_in_use: bool = False
     new_codes: list[NewAuthorizationCode] = field(default_factory=list)
-    # /token: the code is already taken out of the database
+    # /token: the code is already taken out of the database; a refresh
+    # token is locked, and only set if it may be used
     code: AuthorizationCode | None = None
+    refresh: RefreshToken | None = None
     user: User | None = None
     signer: IdTokenSigner | None = None
     new_access_tokens: list[NewAccessToken] = field(default_factory=list)
+    new_refresh_tokens: list[NewRefreshToken] = field(default_factory=list)
 
 
 class OAuthRequest(OAuth2Request):  # type: ignore[misc]  # Authlib is untyped
@@ -183,6 +193,8 @@ class _Client(ClientMixin):  # type: ignore[misc]  # Authlib is untyped
         return response_type == "code"
 
     def check_grant_type(self, grant_type: str) -> bool:
+        if grant_type == "refresh_token":
+            return "offline_access" in self.client.scopes
         return grant_type == "authorization_code"
 
 
@@ -248,6 +260,43 @@ class _AuthorizationCodeGrant(grants.AuthorizationCodeGrant):  # type: ignore[mi
                 auth_time=context.auth_time,
             )
         )
+
+
+class _Refresh:
+    """What Authlib asks of a refresh token (duck-typed, no Authlib base)."""
+
+    def __init__(self, token: RefreshToken) -> None:
+        self.token = token
+
+    def get_scope(self) -> str:
+        return self.token.scope
+
+    def check_client(self, client: _Client) -> bool:
+        return client.client.id == self.token.client_id
+
+
+class _RefreshTokenGrant(grants.RefreshTokenGrant):  # type: ignore[misc]  # untyped
+    TOKEN_ENDPOINT_AUTH_METHODS = ["none"]
+    INCLUDE_NEW_REFRESH_TOKEN = True  # rotation: every use gives a new one
+
+    def authenticate_refresh_token(self, refresh_token: str) -> _Refresh | None:
+        # Found by the hash of this very token, and locked (see oidc_service).
+        stored = self.server.context.refresh
+        return None if stored is None else _Refresh(stored)
+
+    def authenticate_user(self, refresh_token: _Refresh) -> User:
+        user: User | None = self.server.context.user
+        if (
+            user is None
+            or user.id != refresh_token.token.user_id
+            or user.status is not Status.ACTIVE
+        ):
+            # Authlib would answer invalid_request; RFC 6749 5.2 says this.
+            raise InvalidGrantError("the user cannot get tokens")
+        return user
+
+    def revoke_old_credential(self, refresh_token: _Refresh) -> None:
+        pass  # marked used by the service, in the same transaction
 
 
 class _S256Only(CodeChallenge):  # type: ignore[misc]  # Authlib is untyped
@@ -341,7 +390,7 @@ def discovery_document(issuer: str) -> dict[str, object]:
         "scopes_supported": list(SCOPES_SUPPORTED),
         "response_types_supported": ["code"],
         "response_modes_supported": ["query"],
-        "grant_types_supported": ["authorization_code"],
+        "grant_types_supported": ["authorization_code", "refresh_token"],
         "subject_types_supported": ["public"],
         "id_token_signing_alg_values_supported": [ALGORITHM],
         "token_endpoint_auth_methods_supported": ["none"],
@@ -363,14 +412,19 @@ def _bearer_token(
     include_refresh_token: bool = True,
 ) -> dict[str, object]:
     # Opaque (docs/adr/0003): 256 random bits; only the hash is stored.
-    # Never a refresh token: rotation with reuse detection comes in G3.
-    return {
+    token: dict[str, object] = {
         # The token type of RFC 6750, not a secret.
         "token_type": "Bearer",  # nosec B105
         "access_token": secrets.token_urlsafe(32),
         "expires_in": int(ACCESS_TOKEN_LIFETIME.total_seconds()),
         "scope": scope or "",
     }
+    # A refresh token only for offline_access (OIDC Core 11), and on every
+    # refresh a new one: the old one is then used up (rotation).
+    offline = "offline_access" in (scope or "").split()
+    if include_refresh_token and (grant_type == "refresh_token" or offline):
+        token["refresh_token"] = secrets.token_urlsafe(32)
+    return token
 
 
 class _Server(AuthorizationServer):  # type: ignore[misc]  # Authlib is untyped
@@ -382,6 +436,7 @@ class _Server(AuthorizationServer):  # type: ignore[misc]  # Authlib is untyped
         self.register_grant(
             _AuthorizationCodeGrant, [_S256Only(required=True), _OpenID(context)]
         )
+        self.register_grant(_RefreshTokenGrant)
         self.register_token_generator("default", _bearer_token)
 
     def query_client(self, client_id: str) -> _Client | None:
@@ -401,13 +456,47 @@ class _Server(AuthorizationServer):  # type: ignore[misc]  # Authlib is untyped
 
     def save_token(self, token: dict[str, Any], request: OAuthRequest) -> None:
         user: User = request.user
+        client: OAuthClient = request.client.client
+        family_id = None
+        if "refresh_token" in token:
+            new = self._new_refresh_token(token["refresh_token"], client, user)
+            self.context.new_refresh_tokens.append(new)
+            family_id = new.family_id
         self.context.new_access_tokens.append(
             NewAccessToken(
                 token=token["access_token"],
-                client_id=request.client.client.id,
+                client_id=client.id,
                 user_id=user.id,
                 scope=token["scope"],
+                family_id=family_id,
             )
+        )
+
+    def _new_refresh_token(
+        self, value: str, client: OAuthClient, user: User
+    ) -> NewRefreshToken:
+        context = self.context
+        if context.refresh is not None:  # rotation: same family, same scope
+            family = context.refresh
+            return NewRefreshToken(
+                token=value,
+                family_id=family.family_id,
+                new_family=False,
+                client_id=client.id,
+                user_id=user.id,
+                scope=family.scope,
+                auth_time=family.auth_time,
+            )
+        if context.code is None:  # checked, never assumed
+            raise InvalidRequestError("incomplete token context")
+        return NewRefreshToken(
+            token=value,
+            family_id=uuid.uuid7(),
+            new_family=True,
+            client_id=client.id,
+            user_id=user.id,
+            scope=context.code.scope,
+            auth_time=context.code.auth_time,
         )
 
     def send_signal(self, name: str, *args: Any, **kwargs: Any) -> None:

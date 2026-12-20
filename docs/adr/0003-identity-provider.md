@@ -139,3 +139,27 @@ we met de OpenID-conformance-suite.
 - **Bekende beperking:** de redirect-URI wordt exact vergeleken, ook de poort.
   RFC 8252 7.3 vraagt voor loopback om elke poort toe te staan; een desktop-app
   moet daarom voorlopig een vaste poort gebruiken.
+
+## Aanvulling (2026-12-20): refresh-tokens (G3a)
+
+- **Alleen met `offline_access`** (OIDC Core §11): de client moet die scope
+  geregistreerd hebben én vragen. Apps van derden tonen het op het
+  toestemmingsscherm. `make create-client` geeft hem niet standaard.
+- **Levensduur:** een refresh-token vervalt na 14 dagen niet gebruiken; een
+  familie (alles uit één login) eindigt na 30 dagen hoe dan ook. Een nieuw token
+  leeft nooit langer dan zijn familie.
+- **Rotatie:** elk gebruik geeft een nieuw refresh-token in dezelfde familie,
+  met de scope van de familie; een refresh mag om minder scope vragen, nooit om
+  meer. Er komt geen nieuw ID-token mee.
+- **Hergebruik eindigt de familie**, streng en zonder speling (RFC 9700
+  §4.14.2): een gebruikt token dat terugkomt, of een token van een andere
+  client, trekt de familie en al haar access-tokens in, met een audit-event
+  (`identity.oauth_refresh_reused`).
+- **Een token wordt pas als gebruikt gemarkeerd als het verzoek slaagt.** De rij
+  is tot de commit vergrendeld (`FOR UPDATE`), zodat twee verzoeken tegelijk
+  elkaar opvolgen en het tweede als hergebruik telt. Een kapot verzoek (te
+  brede scope) kost de familie dus niet.
+- **Een geblokkeerde gebruiker** krijgt geen nieuwe tokens (gecontroleerd bij
+  gebruik). Intrekken via `/revoke` en bij een wachtwoordreset volgt in G3b.
+- **Gebruikte tokens blijven bewaard tot hun familie eindigt**, zodat hergebruik
+  herkend wordt; daarna worden ze opgeruimd.

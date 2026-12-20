@@ -18,17 +18,20 @@ from urllib.parse import urlsplit
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 
-from cloud.core.audit import AuditEvent, Outcome, record
+from cloud.core.audit import AuditEvent, DetailValue, Outcome, record
 from cloud.modules.identity import repo
 from cloud.modules.identity.models import (
     AuthorizationCode,
     ClientType,
     OAuthClient,
+    RefreshToken,
     Status,
 )
 from cloud.modules.identity.oauth_server import (
     ACCESS_TOKEN_LIFETIME,
     MAX_NONCE_LENGTH,
+    REFRESH_FAMILY_LIFETIME,
+    REFRESH_IDLE_LIFETIME,
     SCOPES_SUPPORTED,
     Context,
     IdTokenSigner,
@@ -49,6 +52,7 @@ CLIENT_ID = re.compile(r"[A-Za-z0-9_-]{16,64}")
 MAX_SESSION_TOKEN = 100
 MAX_CODE_LENGTH = 100  # ours are 48 characters
 MAX_ACCESS_TOKEN_LENGTH = 100  # ours are 43 characters
+MAX_REFRESH_TOKEN_LENGTH = 100  # ours are 43 characters
 MAX_CLIENT_NAME = 100
 MAX_REDIRECT_URIS = 10
 MAX_REDIRECT_URI_LENGTH = 2000  # as the database allows
@@ -132,35 +136,89 @@ async def authorize(
 async def token(
     conn: Conn, request: OAuthRequest, *, keys: SigningKeys, issuer: str
 ) -> OAuthReply:
-    """One /token request: a code exchanged for tokens, at most once.
+    """One /token request: a code or a refresh token exchanged for tokens.
 
-    The code is taken out of the database before any check, so a wrong
-    verifier or redirect URI burns it: whoever tried it has it. A code
-    is only taken for a known client, so a guess at the client cannot
-    burn someone else's code.
+    A code is taken out of the database before any check, so a wrong
+    verifier or redirect URI burns it: whoever tried it has it. A refresh
+    token is locked and only marked used if new tokens are handed out; a
+    second use ends its family. Both are only looked up for a known client,
+    so a guess at the client cannot burn someone else's code.
     """
-    client = code = user = None
+    client = code = refresh = user = refresh_hash = None
+    owner: AuthorizationCode | RefreshToken | None = None
     if not request.repeats_a_parameter:  # refused by issue_token
         data = request.payload.data
         client = await _client(conn, data.get("client_id", ""))
-        value = data.get("code", "")
-        if client is not None and 0 < len(value) <= MAX_CODE_LENGTH:
-            code = await repo.take_authorization_code(conn, _digest(value))
-        if code is not None:
-            user = await repo.get_user(conn, code.user_id)
+        grant_type = data.get("grant_type")
+        if client is not None and grant_type == "authorization_code":
+            value = data.get("code", "")
+            if 0 < len(value) <= MAX_CODE_LENGTH:
+                code = await repo.take_authorization_code(conn, _digest(value))
+        elif client is not None and grant_type == "refresh_token":
+            value = data.get("refresh_token", "")
+            if 0 < len(value) <= MAX_REFRESH_TOKEN_LENGTH:
+                refresh_hash = _digest(value)
+                refresh = await _usable_refresh_token(conn, client, refresh_hash)
+        owner = code or refresh
+        if owner is not None:
+            user = await repo.get_user(conn, owner.user_id)
     context = Context(
-        client=client, code=code, user=user, signer=IdTokenSigner(keys.active, issuer)
+        client=client,
+        code=code,
+        refresh=refresh,
+        user=user,
+        signer=IdTokenSigner(keys.active, issuer),
     )
     reply = issue_token(context, request)
     if reply.status == 200:  # stored only if handed out
-        await repo.purge_access_tokens(conn)
-        for new in context.new_access_tokens:
-            await repo.insert_access_token(
-                conn, new, _digest(new.token), ACCESS_TOKEN_LIFETIME
-            )
-    if client is not None and code is not None:
-        await _audit_exchange(conn, client, code, reply)
+        if refresh_hash is not None:
+            await repo.mark_refresh_token_used(conn, refresh_hash)
+        await _store_new_tokens(conn, context)
+    if client is not None and owner is not None:
+        await _audit_exchange(conn, client, owner, reply, refreshed=refresh is not None)
     return reply
+
+
+async def _usable_refresh_token(
+    conn: Conn, client: OAuthClient, token_hash: bytes
+) -> RefreshToken | None:
+    use = await repo.find_refresh_token(conn, token_hash)
+    if use is None:
+        return None
+    if use.reused or use.token.client_id != client.id:
+        # It leaked: the app or a thief holds a copy. End the family for both
+        # (RFC 9700 4.14.2); the one who is right logs in again.
+        await repo.revoke_refresh_family(conn, use.token.family_id)
+        await record(
+            conn,
+            AuditEvent(
+                action="identity.oauth_refresh_reused",
+                outcome=Outcome.FAILURE,
+                actor_id=use.token.user_id,
+                target_type="oauth_client",
+                target_id=client.client_id,
+            ),
+        )
+        return None
+    return use.token if use.live else None
+
+
+async def _store_new_tokens(conn: Conn, context: Context) -> None:
+    await repo.purge_access_tokens(conn)
+    await repo.purge_refresh_families(conn)
+    for new_refresh in context.new_refresh_tokens:
+        if new_refresh.new_family:
+            await repo.insert_refresh_family(conn, new_refresh, REFRESH_FAMILY_LIFETIME)
+        await repo.insert_refresh_token(
+            conn,
+            new_refresh.family_id,
+            _digest(new_refresh.token),
+            REFRESH_IDLE_LIFETIME,
+        )
+    for new in context.new_access_tokens:  # after the family they belong to
+        await repo.insert_access_token(
+            conn, new, _digest(new.token), ACCESS_TOKEN_LIFETIME
+        )
 
 
 async def userinfo(conn: Conn, access_token: str) -> dict[str, object] | None:
@@ -289,24 +347,36 @@ async def _client(conn: Conn, client_id: str) -> OAuthClient | None:
 
 
 async def _audit_exchange(
-    conn: Conn, client: OAuthClient, code: AuthorizationCode, reply: OAuthReply
+    conn: Conn,
+    client: OAuthClient,
+    grant: AuthorizationCode | RefreshToken,
+    reply: OAuthReply,
+    *,
+    refreshed: bool,
 ) -> None:
-    """Every use of a real code: a refused one may be a stolen code."""
+    """Every use of a real code or refresh token: a refused one may be stolen."""
     issued = reply.status == 200
-    error = reply.body.get("error") if isinstance(reply.body, Mapping) else None
+    body = reply.body if isinstance(reply.body, Mapping) else {}
+    if not issued:
+        action = "identity.oauth_token_refused"
+    elif refreshed:
+        action = "identity.oauth_token_refreshed"
+    else:
+        action = "identity.oauth_token_issued"
+    details: dict[str, DetailValue] = (
+        {"scope": grant.scope, "offline": "refresh_token" in body}
+        if issued
+        else {"error": str(body.get("error"))}
+    )
     await record(
         conn,
         AuditEvent(
-            action=(
-                "identity.oauth_token_issued"
-                if issued
-                else "identity.oauth_token_refused"
-            ),
+            action=action,
             outcome=Outcome.SUCCESS if issued else Outcome.FAILURE,
-            actor_id=code.user_id,
+            actor_id=grant.user_id,
             target_type="oauth_client",
             target_id=client.client_id,
-            details={"scope": code.scope} if issued else {"error": str(error)},
+            details=details,
         ),
     )
 

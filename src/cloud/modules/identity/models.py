@@ -137,3 +137,37 @@ class NewAccessToken:
     client_id: uuid.UUID
     user_id: uuid.UUID
     scope: str
+    family_id: uuid.UUID | None = None  # set if it came with a refresh token
+
+
+@dataclass(frozen=True, slots=True)
+class RefreshToken:
+    """A refresh token found by its hash, with what its family was granted."""
+
+    family_id: uuid.UUID
+    client_id: uuid.UUID
+    user_id: uuid.UUID
+    scope: str
+    auth_time: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class RefreshTokenUse:
+    """A presented refresh token: used before (leaked), and usable now."""
+
+    token: RefreshToken
+    reused: bool
+    live: bool
+
+
+@dataclass(frozen=True, slots=True)
+class NewRefreshToken:
+    """What /token hands out next to the access token; only its hash is kept."""
+
+    token: str  # for the response only: never log or store it
+    family_id: uuid.UUID
+    new_family: bool  # True: the first of a family, from an authorization code
+    client_id: uuid.UUID
+    user_id: uuid.UUID
+    scope: str
+    auth_time: datetime
