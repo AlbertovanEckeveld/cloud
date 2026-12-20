@@ -18,6 +18,7 @@ from cloud.core.auth import SESSION_COOKIE, CurrentUser, current_user
 from cloud.core.config import Secret
 from cloud.core.db import Pool
 from cloud.modules.identity import (
+    admin_client_routes,
     admin_routes,
     organization_routes,
     passkeys,
@@ -498,6 +499,7 @@ routes: list[BaseRoute] = [
     Route("/account/passkeys", passkey_add, methods=["POST"]),
     Route("/account/passkeys/remove", passkey_remove, methods=["POST"]),
     *admin_routes.routes,
+    *admin_client_routes.routes,
     *organization_routes.routes,
     # Only this module's own files; StaticFiles refuses paths outside it.
     Mount(

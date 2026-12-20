@@ -1,0 +1,24 @@
+{# The fields of a client, for creating and for changing one: needs `draft` and `scopes_supported`. #}
+<p>
+  <label for="name">Naam (zichtbaar op het toestemmingsscherm)</label>
+  <input id="name" name="name" value="{{ draft.name }}" autocomplete="off" maxlength="100" required>
+</p>
+<p>
+  <label for="redirect_uris">Redirect-URI's, één per regel (https, of http op 127.0.0.1 of [::1])</label>
+  <textarea id="redirect_uris" name="redirect_uris" rows="4" cols="60" maxlength="20020" autocomplete="off" spellcheck="false" required>{{ draft.redirect_uris | join("\n") }}</textarea>
+</p>
+<fieldset>
+  <legend>Scopes</legend>
+  {% for scope in scopes_supported %}
+    <label>
+      <input type="checkbox" name="scope" value="{{ scope }}"{% if scope in draft.scopes %} checked{% endif %}>
+      {{ scope }}{% if scope == "openid" %} (verplicht){% elif scope == "offline_access" %} (blijft ingelogd: refresh-tokens){% endif %}
+    </label>
+  {% endfor %}
+</fieldset>
+<p>
+  <label>
+    <input type="checkbox" name="first_party"{% if draft.first_party %} checked{% endif %}>
+    Eigen app: gebruikers krijgen geen toestemmingsscherm
+  </label>
+</p>

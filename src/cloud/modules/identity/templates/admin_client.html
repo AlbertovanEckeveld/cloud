@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}{{ client.name }}{% endblock %}
+{% block content %}
+  <h1>{{ client.name }}</h1>
+  <p><a href="/admin/clients">Alle apps</a></p>
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  <ul>
+    <li>Client-ID: <code>{{ client.client_id }}</code> (vul dit in bij de app)</li>
+    <li>Soort: openbaar (PKCE, zonder geheime sleutel)</li>
+    <li>Redirect-URI's:
+      <ul>{% for uri in client.redirect_uris %}<li><code>{{ uri }}</code></li>{% endfor %}</ul>
+    </li>
+    <li>Scopes: {{ client.scopes | sort | join(", ") }}</li>
+  </ul>
+  <p>Elke wijziging vraagt je eigen wachtwoord.</p>
+  <h2>Wijzigen</h2>
+  <p>Haal je een scope weg, dan moeten alle gebruikers opnieuw inloggen bij deze app.</p>
+  <form method="post" action="/admin/clients/{{ client.id }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% include "_client_fields.html" %}
+    <p>
+      <label for="update-admin-password">Je wachtwoord</label>
+      <input id="update-admin-password" name="admin_password" type="password" autocomplete="current-password" maxlength="256" required>
+    </p>
+    <button type="submit">Opslaan</button>
+  </form>
+  <h2>Verwijderen</h2>
+  <p>De app kan niemand meer laten inloggen; alle gebruikers worden er uitgelogd.</p>
+  <form method="post" action="/admin/clients/{{ client.id }}/delete">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <p>
+      <label for="delete-admin-password">Je wachtwoord</label>
+      <input id="delete-admin-password" name="admin_password" type="password" autocomplete="current-password" maxlength="256" required>
+    </p>
+    <button type="submit">Verwijderen</button>
+  </form>
+{% endblock %}
