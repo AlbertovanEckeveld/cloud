@@ -1,12 +1,13 @@
 """Test helpers for identity: users without going through an admin."""
 
+import secrets
 import uuid
 
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 
 from cloud.modules.identity import repo
-from cloud.modules.identity.models import Status, User
+from cloud.modules.identity.models import ClientType, OAuthClient, Status, User
 
 
 async def seed_user(
@@ -27,3 +28,25 @@ async def seed_user(
     )
     await repo.insert_user(conn, user)
     return user
+
+
+async def seed_client(
+    conn: AsyncConnection[TupleRow],
+    *,
+    redirect_uri: str = "https://app.example/callback",
+    scopes: frozenset[str] = frozenset({"openid", "profile", "email"}),
+    first_party: bool = False,
+    name: str = "Testapp",
+) -> OAuthClient:
+    """A public client, inserted directly: client management comes later (G4)."""
+    client = OAuthClient(
+        id=uuid.uuid7(),
+        client_id=secrets.token_urlsafe(16),
+        name=name,
+        client_type=ClientType.PUBLIC,
+        redirect_uris=(redirect_uri,),
+        scopes=scopes,
+        first_party=first_party,
+    )
+    await repo.insert_oauth_client(conn, client)
+    return client

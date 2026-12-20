@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}Terug naar de app{% endblock %}
+{% block head %}<meta http-equiv="refresh" content="0; url={{ location }}">{% endblock %}
+{% block content %}
+  <p>Je gaat terug naar de app. Gebeurt er niets?
+    <a id="onward" href="{{ location }}">Ga verder</a>.</p>
+{% endblock %}

@@ -75,3 +75,33 @@ class Member:
     username: str
     display_name: str
     role: Role
+
+
+class ClientType(StrEnum):
+    PUBLIC = "public"  # a browser or mobile app: no secret, PKCE only
+    CONFIDENTIAL = "confidential"  # a server that can keep a secret
+
+
+@dataclass(frozen=True, slots=True)
+class OAuthClient:
+    id: uuid.UUID
+    client_id: str
+    name: str
+    client_type: ClientType
+    redirect_uris: tuple[str, ...]
+    scopes: frozenset[str]
+    first_party: bool
+
+
+@dataclass(frozen=True, slots=True)
+class NewAuthorizationCode:
+    """What /authorize hands out; the code itself is only its hash in the DB."""
+
+    code: str  # for the redirect only: never log or store it
+    client_id: uuid.UUID
+    user_id: uuid.UUID
+    redirect_uri: str
+    scope: str
+    nonce: str
+    code_challenge: str
+    auth_time: datetime

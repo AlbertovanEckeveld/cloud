@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Toestemming{% endblock %}
+{% block content %}
+  <h1>{{ client_name }} wil inloggen met je account</h1>
+  <p>De app krijgt dan:</p>
+  <ul>
+    {% for scope in scopes %}<li>{{ scope }}</li>{% endfor %}
+  </ul>
+  <p>Je wachtwoord krijgt de app nooit te zien.</p>
+  <form method="post" action="/authorize?{{ query }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" name="decision" value="allow">Toestaan</button>
+    <button type="submit" name="decision" value="deny">Weigeren</button>
+  </form>
+{% endblock %}

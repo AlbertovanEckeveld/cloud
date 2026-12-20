@@ -42,12 +42,19 @@ class Client:
     async def _send(
         self, method: str, path: str, body: bytes, headers: list[tuple[bytes, bytes]]
     ) -> Response:
+        path, _, query = path.partition("?")
         all_headers = [(b"host", HOST), *headers]
         if self.cookies:
             cookie = "; ".join(f"{k}={v}" for k, v in self.cookies.items())
             all_headers.append((b"cookie", cookie.encode()))
         response = await call(
-            self.app, method, path, headers=all_headers, state=self.state, body=body
+            self.app,
+            method,
+            path,
+            query=query.encode(),
+            headers=all_headers,
+            state=self.state,
+            body=body,
         )
         for header in response.set_cookies:
             for name, morsel in SimpleCookie(header).items():
