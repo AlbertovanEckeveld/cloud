@@ -8,13 +8,13 @@ gebruikers. Het draait volledig op eigen hardware (zie `infrastructure.md`).
 
 Deze eisen gelden voor elke module:
 
-- **Offline:** de clients blijven bruikbaar zonder verbinding en synchroniseren
+- **Offline:** de clients blijven bruikbaar zonder verbinding en synchroniseren, ook de server en alle services die daar aan gekoppeld zijn moeten blijven werken, als ik lokaal over het net werk verbinding maak.
   daarna.
 - **Overzichtelijk en praktisch in gebruik:** eenvoud boven features.
 
 ## Must-have functionaliteit
 
-- Git-repo en projectmanagement
+- Git-repo en projectmanagement (later in fase 4 ongv.)
 - Foto's en video
 - Documentopslag + samenwerking (collaboration)
 - Authenticatie en autorisatie van gebruikers
@@ -22,7 +22,7 @@ Deze eisen gelden voor elke module:
 - Notities
 - Taken / productiviteit
 - Gezin: chat, agenda, planning
-- Wachtwoordmanager
+- Wachtwoordmanager 
 
 ## Bouwstenen (bestaande software)
 
@@ -61,11 +61,10 @@ Modules: **Drive** (documenten), **Photos**, **Notes**, **Productivity**,
   databasebeheer
 
 ### 4. Externe services (infrastructuur)
-- **Database:** gerepliceerde PostgreSQL met aparte databases voor
-  `metadata`, `auth`, `drive`, `notes` en `productivity`
-- **Object storage:** gerepliceerde RustFS met buckets voor `drive` en `photos`
+- **Database:** gerepliceerde PostgreSQL 
+- **Object storage:** gerepliceerde RustFS met buckets voor `drive` en `photos`, `etc`
 - **Automatisering:** Home Assistant, gekoppeld aan Niko, Sonos en de
-  automatische voederbak
+  automatische voederbak en meer
 - **Privé-netwerk:** NetBird
 - **Compute:** Proxmox
 
@@ -98,15 +97,8 @@ geen specificatie: maak er geen ontwerpkeuzes voor zonder overleg.
 
 Nog niet besloten. Leg elke keuze vast in `docs/adr/` en werk dit lijstje bij.
 
-- Hardware van AVE-Cloud: 16 of 12 cores? (de notities verschillen)
 - Offline-eis tegenover web-first in fase 1: welke sync-strategie (bijvoorbeeld
   local-first met conflictafhandeling) en voor welke modules?
-- Mobiel staat in de architectuur, maar iOS pas in fase 3: is Android ook fase 3?
-- Wachtwoordmanager: Vaultwarden integreren (via SSO/koppeling) of zelf
-  bouwen? Zelf bouwen is een hoog security-risico.
-- Gezinschat en -agenda: zelf bouwen, of koppelen aan bestaande protocollen
-  (bijvoorbeeld CalDAV, Matrix)?
-- Aparte PostgreSQL-databases per domein of schema's in één database, en hoe
-  verloopt de replicatie?
-- Welk product precies voor samenwerken in documenten (Collabora Online of
-  een alternatief)?
+- Wachtwoordmanager: Vaultwarden integreren (via SSO/koppeling of met api wel volledig integreren)
+- Gezinschat en -agenda: zelf bouwen en koppelen CalDAV 
+- Voor samenwerken in documenten Collabora Online

@@ -20,15 +20,13 @@ publiek bereikbaar moet zijn.
   - Frigate (NVR)
 
 ### AVE-Cloud: Proxmox VE (16 cores, 64 GB RAM)
-De hoofdhost voor de private cloud: applicatie, PostgreSQL en RustFS.
-Opslag: 8 TB NVMe in mirror.
-(Let op: een andere notitie noemt 12 cores. Dat moet nog bevestigd worden.)
+De hoofdhost voor de private cloud: applicatie, PostgreSQL en RustFS. (in de toekomst, nu in productie nog niet)
 
 ### AVE-AI: NixOS, bare metal (4 cores, 16 GB RAM)
-Voor AI-workloads: de assistant, gezichtsherkenning en ML voor foto's.
+Voor AI-workloads: de assistant, gezichtsherkenning en ML voor foto's. (in de toekomst, nu in productie nog niet)
 
 ### Synology NAS
-Offsite back-up.
+Offsite back-up. (in de toekomst, nu in productie nog niet)
 
 ## Afspraken voor ontwerpen en code
 

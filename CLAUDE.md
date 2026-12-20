@@ -9,7 +9,8 @@ weinig dependencies, en dat de eigenaar ervan leert.
 @docs/overview.md
 
 - Lees bij werk aan deployment, netwerk, opslag of integraties ook
-  `docs/infrastructure.md`.
+  `docs/infrastructure.md`. en `.skills/` folder voor om bij external service te komen.
+- Wanneer je begint aan het bouwen van de Identity Provider check de `docs/identity-provider.md`.
 - Werk alleen aan de huidige fase (nu: **Fase 1**). Ontwerp niet vooruit voor
   fase 2 of 3.
 - Valt een taak onder "Open beslissingen" in `docs/overview.md`, stop dan en
@@ -43,11 +44,11 @@ weinig dependencies, en dat de eigenaar ervan leert.
 
 Werk van fundament naar functionaliteit. Sla geen stap over en loop niet vooruit:
 
-1. Projectskelet, configuratie, tooling en CI (`make check` werkt)
+1. Projectskelet, configuratie en tooling
 2. Database-laag en het migratiesysteem
-3. Authenticatie, sessies en autorisatiemodel
+3. Authenticatie, sessies en autorisatiemodel (Identity & Access Management (IAM) / Identity Provider (IdP) volledig)
 4. Logging, foutafhandeling en audit-trail
-5. Storage-abstractie (lokaal voor tests, RustFS/S3 in productie)
+5. Storage-abstractie s3
 6. Modules uit fase 1, één voor één: notes → drive → foto's (opslag) →
    productiviteit (basis) → surveillance (basis, koppeling met Frigate)
 7. Samenwerken in documenten (koppeling met de collaboration-server)
@@ -84,15 +85,6 @@ dan en meld het in plaats van het "even snel" mee te bouwen.
 
 Doe één taak tegelijk. Refactor of "verbeter" geen code buiten de taak; noem
 het als suggestie.
-
-## Commando's
-
-```bash
-make dev        # start de app lokaal (uvicorn, reload)
-make test       # pytest
-make check      # ruff + mypy --strict + pytest + bandit + pip-audit
-make migrate    # voert migrations/*.sql uit
-```
 
 ## Stack
 
