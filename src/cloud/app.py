@@ -1,4 +1,4 @@
-"""Composition root: builds the ASGI app from config and (later) the modules."""
+"""Composition root: builds the ASGI app from config and the modules."""
 
 import os
 from collections.abc import AsyncIterator
@@ -12,10 +12,20 @@ from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 
+from cloud.core.auth import AuthMiddleware, CurrentUser
 from cloud.core.config import Config, load_config
+from cloud.core.csrf import OriginCheckMiddleware
 from cloud.core.db import Pool, create_pool, open_pool
 from cloud.core.errors import ErrorMiddleware, http_exception_handler
 from cloud.core.logging import RequestLogMiddleware, configure_logging
+from cloud.core.security_headers import SecurityHeadersMiddleware
+from cloud.modules.identity import passwords
+from cloud.modules.identity import routes as identity_routes
+from cloud.modules.identity import service as identity
+
+# Forms here are small; anything larger is refused (413) before it is parsed.
+# Uploads (drive, photos) will get their own limit on their own routes.
+MAX_BODY_SIZE = 64 * 1024
 
 
 class AppState(TypedDict):
@@ -30,25 +40,49 @@ async def healthz(request: Request) -> PlainTextResponse:
     return PlainTextResponse("ok")
 
 
+async def resolve_user(pool: Pool, token: str) -> CurrentUser | None:
+    """Adapter for core.auth, which may not import the identity module."""
+    async with pool.connection() as conn:
+        user = await identity.resolve_session(conn, token)
+    if user is None:
+        return None
+    return CurrentUser(
+        id=user.id,
+        username=user.username,
+        display_name=user.display_name,
+        is_platform_admin=user.is_platform_admin,
+    )
+
+
 def create_app(config: Config) -> Starlette:
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[AppState]:
         pool = create_pool(config.database_url)
         try:
             await open_pool(pool)
+            await passwords.prewarm()
             yield {"db_pool": pool}
         finally:
             await pool.close()
 
-    routes = [Route("/healthz", healthz, methods=["GET"])]
+    routes = [Route("/healthz", healthz, methods=["GET"]), *identity_routes.routes]
     return Starlette(
         debug=config.debug,
         routes=routes,
-        # Order matters: ErrorMiddleware must run inside RequestLogMiddleware,
-        # so a crash is reported with the request id still known.
-        middleware=[Middleware(RequestLogMiddleware), Middleware(ErrorMiddleware)],
+        # Order matters, outermost first. ErrorMiddleware runs inside
+        # RequestLogMiddleware, so a crash is logged with its request id;
+        # security headers are added to error pages too; cross-site requests
+        # are refused before any session is looked up.
+        middleware=[
+            Middleware(RequestLogMiddleware),
+            Middleware(ErrorMiddleware),
+            Middleware(SecurityHeadersMiddleware),
+            Middleware(OriginCheckMiddleware),
+            Middleware(AuthMiddleware, resolve=resolve_user),
+        ],
         exception_handlers={HTTPException: http_exception_handler},
         lifespan=lifespan,
+        max_body_size=MAX_BODY_SIZE,
     )
 
 

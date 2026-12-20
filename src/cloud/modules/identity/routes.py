@@ -1,0 +1,141 @@
+"""Login, logout and the home page: HTTP only, the rules are in service.py."""
+
+import ipaddress
+from datetime import timedelta
+from ipaddress import IPv4Address, IPv6Address
+from pathlib import Path
+
+from starlette.datastructures import FormData
+from starlette.exceptions import HTTPException
+from starlette.requests import Request
+from starlette.responses import RedirectResponse, Response
+from starlette.routing import Route
+from starlette.templating import Jinja2Templates
+
+from cloud.core.auth import SESSION_COOKIE, current_user
+from cloud.core.csrf import CSRF_FIELD, csrf_token, csrf_valid, set_csrf_cookie
+from cloud.core.db import Pool
+from cloud.modules.identity import service
+
+templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
+
+MAX_USERNAME_INPUT = 100
+MAX_PASSWORD_INPUT = 1024
+# Same text for every failure: it must not tell which part was wrong.
+LOGIN_FAILED = "Gebruikersnaam of wachtwoord onjuist."
+TOO_MANY_ATTEMPTS = (
+    "Te veel mislukte pogingen. Probeer het over {seconds} seconden opnieuw."
+)
+COOKIE_MAX_AGE = int(timedelta(days=30).total_seconds())
+
+
+async def home(request: Request) -> Response:
+    user = current_user(request)
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    return _page(request, "home.html", {"user": user})
+
+
+async def login_page(request: Request) -> Response:
+    if current_user(request) is not None:
+        return RedirectResponse("/", status_code=303)
+    return _page(request, "login.html", {"error": None})
+
+
+async def login_submit(request: Request) -> Response:
+    form = await _checked_form(request)
+    username = form.get("username")
+    password = form.get("password")
+    if (
+        not isinstance(username, str)
+        or not isinstance(password, str)
+        or len(username) > MAX_USERNAME_INPUT
+        or len(password) > MAX_PASSWORD_INPUT
+    ):
+        return _page(request, "login.html", {"error": LOGIN_FAILED}, status_code=400)
+
+    pool: Pool = request.state.db_pool
+    try:
+        async with pool.connection() as conn:
+            result = await service.login(
+                conn,
+                username,
+                password,
+                ip=_client_ip(request),
+                user_agent=request.headers.get("user-agent", ""),
+                previous_token=request.cookies.get(SESSION_COOKIE),
+            )
+    except service.TooManyAttemptsError as error:
+        message = TOO_MANY_ATTEMPTS.format(seconds=error.retry_after)
+        response = _page(request, "login.html", {"error": message}, status_code=429)
+        response.headers["Retry-After"] = str(error.retry_after)
+        return response
+    if result is None:
+        return _page(request, "login.html", {"error": LOGIN_FAILED}, status_code=400)
+
+    # Redirect to a fixed page, never to a URL from the request (open redirect).
+    response = RedirectResponse("/", status_code=303)
+    response.set_cookie(
+        SESSION_COOKIE,
+        result.token,
+        max_age=COOKIE_MAX_AGE,
+        path="/",
+        secure=True,
+        httponly=True,
+        samesite="lax",
+    )
+    return response
+
+
+async def logout(request: Request) -> Response:
+    await _checked_form(request)
+    token = request.cookies.get(SESSION_COOKIE)
+    if token:
+        pool: Pool = request.state.db_pool
+        async with pool.connection() as conn:
+            await service.logout(conn, token)
+    response = RedirectResponse("/login", status_code=303)
+    # Secure is required: a browser only removes a __Host- cookie with it.
+    response.delete_cookie(SESSION_COOKIE, path="/", secure=True, httponly=True)
+    return response
+
+
+async def _checked_form(request: Request) -> FormData:
+    """The form, if its CSRF token matches; small limits, no file uploads."""
+    form = await request.form(max_files=0, max_fields=10, max_part_size=4096)
+    submitted = form.get(CSRF_FIELD)
+    if not isinstance(submitted, str) or not csrf_valid(request, submitted):
+        raise HTTPException(status_code=403)
+    return form
+
+
+def _page(
+    request: Request, template: str, context: dict[str, object], status_code: int = 200
+) -> Response:
+    token = csrf_token(request)
+    response = templates.TemplateResponse(
+        request, template, {**context, "csrf_token": token}, status_code=status_code
+    )
+    set_csrf_cookie(response, token)
+    # Pages with personal data or tokens must not be kept in any cache.
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def _client_ip(request: Request) -> IPv4Address | IPv6Address | None:
+    # Behind Traefik this is only the real client if uvicorn trusts the proxy
+    # (FORWARDED_ALLOW_IPS); otherwise it is the proxy's address.
+    if request.client is None:
+        return None
+    try:
+        return ipaddress.ip_address(request.client.host)
+    except ValueError:
+        return None
+
+
+routes = [
+    Route("/", home, methods=["GET"]),
+    Route("/login", login_page, methods=["GET"]),
+    Route("/login", login_submit, methods=["POST"]),
+    Route("/logout", logout, methods=["POST"]),
+]

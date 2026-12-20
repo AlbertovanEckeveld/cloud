@@ -4,8 +4,11 @@ version = "0.1.0"
 description = "Self-hosted private cloud"
 requires-python = ">=3.14"
 dependencies = [
+    "argon2-cffi>=25.1.0",
+    "jinja2>=3.1.6",
     "psycopg-pool>=3.3.4",
     "psycopg[binary]>=3.3.10",
+    "python-multipart>=0.0.37",
     "starlette>=1.11.2",
     "uvicorn>=0.58.0",
 ]
@@ -39,8 +42,8 @@ select = ["E", "W", "F", "I", "B", "UP", "N", "S", "SIM"]
 
 [tool.ruff.lint.per-file-ignores]
 # S101: assert is how pytest checks results.
-# S106: tests pass fake passwords on purpose, to prove they never leak.
-"tests/**" = ["S101", "S106"]
+# S105/S106: tests use fake passwords on purpose, to prove they never leak.
+"tests/**" = ["S101", "S105", "S106"]
 
 [dependency-groups]
 dev = [

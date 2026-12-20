@@ -10,6 +10,9 @@ class Response:
     status: int
     headers: dict[str, str]
     body: bytes
+    # Kept apart: a response may set several cookies, and a dict of headers
+    # would keep only the last Set-Cookie.
+    set_cookies: list[str]
 
 
 async def call(
@@ -18,7 +21,10 @@ async def call(
     path: str,
     query: bytes = b"",
     headers: list[tuple[bytes, bytes]] | None = None,
+    state: dict[str, object] | None = None,
+    body: bytes = b"",
 ) -> Response:
+    """`state` plays the role of the lifespan state (for example db_pool)."""
     scope: Scope = {
         "type": "http",
         "asgi": {"version": "3.0"},
@@ -32,12 +38,12 @@ async def call(
         "headers": headers or [],
         "server": ("testserver", 80),
         "client": ("127.0.0.1", 50000),
-        "state": {},
+        "state": dict(state or {}),
     }
     sent: list[Message] = []
 
     async def receive() -> Message:
-        return {"type": "http.request", "body": b"", "more_body": False}
+        return {"type": "http.request", "body": body, "more_body": False}
 
     async def send(message: Message) -> None:
         sent.append(message)
@@ -45,8 +51,10 @@ async def call(
     await app(scope, receive, send)
     start = next(m for m in sent if m["type"] == "http.response.start")
     chunks = [m for m in sent if m["type"] == "http.response.body"]
+    raw_headers = [(k.decode(), v.decode()) for k, v in start.get("headers", [])]
     return Response(
         status=start["status"],
-        headers={k.decode(): v.decode() for k, v in start.get("headers", [])},
+        headers=dict(raw_headers),
         body=b"".join(m.get("body", b"") for m in chunks),
+        set_cookies=[v for k, v in raw_headers if k == "set-cookie"],
     )

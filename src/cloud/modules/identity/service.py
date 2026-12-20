@@ -1,0 +1,548 @@
+"""Identity rules: who may create users and organizations, and manage members.
+
+Every action checks the actor's rights here, against the database (never a
+role the caller passes in), and records an audit event in the same
+transaction. Input is validated here too, so callers other than HTTP routes
+(such as an admin command) get the same checks.
+"""
+
+import hashlib
+import math
+import re
+import secrets
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import timedelta
+from ipaddress import IPv4Address, IPv6Address
+
+from psycopg import AsyncConnection
+from psycopg.errors import UniqueViolation
+from psycopg.rows import TupleRow
+
+from cloud.core.audit import AuditEvent, Outcome, record
+from cloud.modules.identity import passwords, repo
+from cloud.modules.identity.models import Organization, Role, Status, User
+
+type Conn = AsyncConnection[TupleRow]
+
+USERNAME = re.compile(r"[a-z0-9][a-z0-9._-]{2,31}", re.ASCII)
+SLUG = re.compile(r"[a-z0-9][a-z0-9-]{1,39}", re.ASCII)
+# Deliberately loose: without a mail server the address cannot be verified
+# anyway; this only rejects values that are clearly not an address.
+EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+MAX_EMAIL_LENGTH = 254
+MAX_NAME_LENGTH = 100
+
+SESSION_LIFETIME = timedelta(days=30)  # absolute: then log in again
+SESSION_IDLE_TIMEOUT = timedelta(hours=24)
+# last_seen_at is refreshed at most this often: not one write per request.
+SESSION_TOUCH_INTERVAL = timedelta(minutes=5)
+MAX_TOKEN_LENGTH = 100
+MAX_USER_AGENT_LENGTH = 200
+
+# Login throttling. Within the window, this many failures are free; after
+# that each further attempt must wait twice as long as the one before
+# (1 s, 2 s, 4 s ...) up to the cap. A delay instead of a hard lockout: an
+# attacker can slow an account down, but never lock its owner out for long.
+THROTTLE_WINDOW = timedelta(minutes=15)
+FREE_FAILURES_PER_USERNAME = 5
+# Higher: a household shares one address, and this catches password
+# spraying (a few tries on many accounts) rather than one person mistyping.
+FREE_FAILURES_PER_IP = 20
+MAX_THROTTLE_DELAY = timedelta(minutes=15)
+
+# Unique constraint name -> the field to name in the ConflictError message.
+UNIQUE_FIELDS = {
+    "users_username_key": "username",
+    "users_email_key": "email",
+    "organizations_slug_key": "slug",
+    "organization_memberships_organization_id_user_id_key": "member",
+}
+
+
+class IdentityError(Exception):
+    """Base class; messages are safe to show to the actor."""
+
+
+class NotAllowedError(IdentityError):
+    pass
+
+
+class InvalidInputError(IdentityError):
+    pass
+
+
+class ConflictError(IdentityError):
+    pass
+
+
+class TooManyAttemptsError(IdentityError):
+    """Login refused without checking the password; try again later."""
+
+    def __init__(self, retry_after: int) -> None:
+        super().__init__("too many failed logins, try again later")
+        self.retry_after = retry_after  # whole seconds, at least 1
+
+
+# --- users and organizations (platform admins only) ------------------------
+
+
+async def create_user(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    *,
+    username: str,
+    display_name: str,
+    email: str | None = None,
+    is_platform_admin: bool = False,
+) -> User:
+    await _require_platform_admin(conn, actor_id)
+    user = User(
+        id=uuid.uuid7(),
+        username=_normalize_username(username),
+        display_name=_check_name("display name", display_name),
+        email=None if email is None else _normalize_email(email),
+        status=Status.ACTIVE,
+        is_platform_admin=is_platform_admin,
+    )
+    async with _conflicts_as_errors(conn):
+        await repo.insert_user(conn, user)
+    await _audit(conn, "identity.user_created", actor_id, "user", user.id)
+    return user
+
+
+async def create_organization(
+    conn: Conn, actor_id: uuid.UUID, *, slug: str, name: str, owner_id: uuid.UUID
+) -> Organization:
+    """Created with an owner, so an organization never exists without one."""
+    await _require_platform_admin(conn, actor_id)
+    if not SLUG.fullmatch(slug):
+        raise InvalidInputError(
+            "slug must be 2-40 lowercase letters, digits or hyphens"
+        )
+    organization = Organization(
+        id=uuid.uuid7(), slug=slug, name=_check_name("name", name)
+    )
+    if await repo.get_user(conn, owner_id) is None:
+        raise InvalidInputError("owner does not exist")
+    async with _conflicts_as_errors(conn):
+        await repo.insert_organization(conn, organization)
+        await repo.insert_membership(conn, organization.id, owner_id, Role.OWNER)
+    await _audit(
+        conn, "identity.organization_created", actor_id, "organization", organization.id
+    )
+    return organization
+
+
+# --- passwords ----------------------------------------------------------------
+
+
+async def bootstrap_admin(
+    conn: Conn, *, username: str, display_name: str, password: str
+) -> User:
+    """Create the very first platform admin; refused once any admin exists.
+
+    Run inside a transaction: the lock that makes concurrent bootstraps safe
+    lasts until commit.
+    """
+    await repo.lock_bootstrap(conn)
+    if await repo.platform_admin_exists(conn):
+        raise NotAllowedError("a platform admin already exists")
+    user = User(
+        id=uuid.uuid7(),
+        username=_normalize_username(username),
+        display_name=_check_name("display name", display_name),
+        email=None,
+        status=Status.ACTIVE,
+        is_platform_admin=True,
+    )
+    _check_password_policy(password, user)
+    async with _conflicts_as_errors(conn):
+        await repo.insert_user(conn, user)
+    await repo.set_password_hash(conn, user.id, await passwords.hash_password(password))
+    await _audit(conn, "identity.admin_bootstrapped", None, "user", user.id)
+    return user
+
+
+async def set_password(
+    conn: Conn, actor_id: uuid.UUID, user_id: uuid.UUID, password: str
+) -> None:
+    """A platform admin sets (resets) someone's password."""
+    await _require_platform_admin(conn, actor_id)
+    user = await repo.get_user(conn, user_id)
+    if user is None:
+        raise InvalidInputError("user does not exist")
+    _check_password_policy(password, user)
+    await repo.set_password_hash(conn, user.id, await passwords.hash_password(password))
+    # A reset usually means the account may be in the wrong hands: end every
+    # session, wherever it is.
+    await repo.revoke_user_sessions(conn, user.id)
+    await _audit(conn, "identity.password_set", actor_id, "user", user.id)
+
+
+async def change_password(
+    conn: Conn,
+    user_id: uuid.UUID,
+    *,
+    current: str,
+    new: str,
+    keep_session: str | None = None,
+) -> None:
+    """A user changes their own password; the current one is required.
+
+    Every other session of the user ends; `keep_session` (the one making the
+    change) stays logged in.
+    """
+    user = await repo.get_user(conn, user_id)
+    if user is None or user.status is not Status.ACTIVE:
+        raise NotAllowedError("not allowed")
+    stored = await repo.get_password_hash(conn, user.id)
+    if stored is None or not await passwords.verify_password(stored, current):
+        raise NotAllowedError("current password is wrong")
+    _check_password_policy(new, user)
+    await repo.set_password_hash(conn, user.id, await passwords.hash_password(new))
+    keep = None if keep_session is None else _hash_token(keep_session)
+    await repo.revoke_user_sessions(conn, user.id, keep_token_hash=keep)
+    await _audit(conn, "identity.password_changed", user.id, "user", user.id)
+
+
+async def verify_password(conn: Conn, username: str, password: str) -> User | None:
+    """The user if `password` is theirs and the account is active, else None.
+
+    Every failure takes about the same time and gives the same answer, so
+    the result reveals nothing about which usernames exist.
+    """
+    if len(password) > passwords.MAX_LENGTH:
+        return None
+    user = await repo.get_user_by_username(conn, username.lower())
+    stored = None if user is None else await repo.get_password_hash(conn, user.id)
+    if user is None or stored is None:
+        await passwords.verify_against_dummy(password)
+        return None
+    if not await passwords.verify_password(stored, password):
+        return None
+    if user.status is not Status.ACTIVE:
+        return None
+    if passwords.needs_rehash(stored):
+        # Parameters were raised since this hash was made: upgrade it now,
+        # while the plaintext is at hand.
+        await repo.set_password_hash(
+            conn, user.id, await passwords.hash_password(password)
+        )
+    return user
+
+
+# --- sessions -----------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class LoginResult:
+    user: User
+    token: str  # for the cookie only: never log or store it
+
+
+async def login(
+    conn: Conn,
+    username: str,
+    password: str,
+    *,
+    ip: IPv4Address | IPv6Address | None,
+    user_agent: str,
+    previous_token: str | None = None,
+) -> LoginResult | None:
+    """Check the password and start a new session; None if login fails.
+
+    Always a new session, and `previous_token` (a session the browser had
+    before) is revoked: a session id known before login, for example one
+    planted by an attacker, never becomes a logged-in session (fixation).
+
+    Raises TooManyAttemptsError while recent failures for this username or
+    address require a wait; such an attempt is not counted itself.
+    """
+    digest = _username_digest(username)
+    await _check_throttle(conn, digest, ip)
+    user = await verify_password(conn, username, password)
+    if user is None:
+        await repo.purge_login_failures(conn, THROTTLE_WINDOW)
+        await repo.insert_login_failure(conn, digest, ip)
+        await _audit_failed_login(conn, username, ip)
+        return None
+    await repo.delete_login_failures(conn, digest)
+    if previous_token is not None:
+        await repo.revoke_session(conn, _hash_token(previous_token))
+    token = secrets.token_urlsafe(32)
+    await repo.insert_session(
+        conn,
+        user.id,
+        _hash_token(token),
+        ip,
+        user_agent[:MAX_USER_AGENT_LENGTH],
+        SESSION_LIFETIME,
+    )
+    await _audit(conn, "identity.login", user.id, "user", user.id, ip=ip)
+    return LoginResult(user=user, token=token)
+
+
+async def resolve_session(conn: Conn, token: str) -> User | None:
+    """The user a session token belongs to, if the session is still valid."""
+    if not token or len(token) > MAX_TOKEN_LENGTH:
+        return None
+    found = await repo.find_active_session(
+        conn, _hash_token(token), SESSION_IDLE_TIMEOUT
+    )
+    if found is None:
+        return None
+    session_id, user_id, idle_for = found
+    if idle_for > SESSION_TOUCH_INTERVAL:
+        await repo.touch_session(conn, session_id)
+    return await repo.get_user(conn, user_id)
+
+
+async def logout(conn: Conn, token: str) -> None:
+    if not token or len(token) > MAX_TOKEN_LENGTH:
+        return
+    user_id = await repo.revoke_session(conn, _hash_token(token))
+    if user_id is not None:
+        await _audit(conn, "identity.logout", user_id, "user", user_id)
+
+
+async def _check_throttle(
+    conn: Conn, digest: bytes, ip: IPv4Address | IPv6Address | None
+) -> None:
+    # Known and unknown usernames are counted alike, so the throttle reveals
+    # nothing about which accounts exist. Concurrent attempts may each see
+    # the count before the others add to it; the connection pool (a handful
+    # of connections) bounds that overshoot.
+    wait = _remaining_wait(
+        await repo.recent_failures_for_username(conn, digest, THROTTLE_WINDOW),
+        FREE_FAILURES_PER_USERNAME,
+    )
+    if ip is not None:
+        by_ip = await repo.recent_failures_for_ip(conn, ip, THROTTLE_WINDOW)
+        wait = max(wait, _remaining_wait(by_ip, FREE_FAILURES_PER_IP))
+    if wait > timedelta(0):
+        raise TooManyAttemptsError(math.ceil(wait.total_seconds()))
+
+
+def _remaining_wait(found: tuple[int, timedelta | None], free: int) -> timedelta:
+    failures, since_last = found
+    if failures < free or since_last is None:
+        return timedelta(0)
+    # Cap the exponent too: 2**failures would grow without bound.
+    delay = min(timedelta(seconds=2 ** min(failures - free, 20)), MAX_THROTTLE_DELAY)
+    return max(delay - since_last, timedelta(0))
+
+
+def _username_digest(username: str) -> bytes:
+    # A digest, never the typed text: that may be a password typed into the
+    # wrong field. Lowercased like the lookup, so case gives no extra tries.
+    return hashlib.sha256(username.lower().encode()).digest()
+
+
+def _hash_token(token: str) -> bytes:
+    # A plain SHA-256 is enough: the token is 256 random bits, so unlike a
+    # password there is nothing to guess and no need for a slow hash.
+    return hashlib.sha256(token.encode()).digest()
+
+
+async def _audit_failed_login(
+    conn: Conn, username: str, ip: IPv4Address | IPv6Address | None
+) -> None:
+    # Name the account only if it exists. The typed username itself is never
+    # stored: people sometimes type their password into that field.
+    known = await repo.get_user_by_username(conn, username.lower()[:MAX_TOKEN_LENGTH])
+    event = AuditEvent(
+        action="identity.login_failed",
+        outcome=Outcome.FAILURE,
+        target_type=None if known is None else "user",
+        target_id=None if known is None else str(known.id),
+        ip=ip,
+    )
+    await record(conn, event)
+
+
+# --- memberships (organization owners and admins) -------------------------
+
+
+async def add_member(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    user_id: uuid.UUID,
+    role: Role,
+) -> None:
+    actor_role = await _lock_and_get_actor_role(conn, actor_id, organization_id)
+    if actor_role is Role.MEMBER:
+        raise NotAllowedError("not allowed")
+    if role is Role.OWNER and actor_role is not Role.OWNER:
+        raise NotAllowedError("only an owner can add an owner")
+    if await repo.get_user(conn, user_id) is None:
+        raise InvalidInputError("user does not exist")
+    async with _conflicts_as_errors(conn):
+        await repo.insert_membership(conn, organization_id, user_id, role)
+    await _audit(
+        conn, "identity.member_added", actor_id, "user", user_id, {"role": role.value}
+    )
+
+
+async def change_role(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    user_id: uuid.UUID,
+    role: Role,
+) -> None:
+    actor_role = await _lock_and_get_actor_role(conn, actor_id, organization_id)
+    current = await _require_member(conn, organization_id, user_id)
+    if actor_role is Role.MEMBER:
+        raise NotAllowedError("not allowed")
+    if Role.OWNER in (current, role) and actor_role is not Role.OWNER:
+        raise NotAllowedError("only an owner can change an owner")
+    if current is Role.OWNER and role is not Role.OWNER:
+        await _refuse_last_owner(conn, organization_id)
+    await repo.update_role(conn, organization_id, user_id, role)
+    await _audit(
+        conn,
+        "identity.member_role_changed",
+        actor_id,
+        "user",
+        user_id,
+        {"old_role": current.value, "new_role": role.value},
+    )
+
+
+async def remove_member(
+    conn: Conn, actor_id: uuid.UUID, organization_id: uuid.UUID, user_id: uuid.UUID
+) -> None:
+    """Owners and admins remove others; anyone may leave on their own."""
+    actor_role = await _lock_and_get_actor_role(conn, actor_id, organization_id)
+    current = await _require_member(conn, organization_id, user_id)
+    if actor_id != user_id:
+        if actor_role is Role.MEMBER:
+            raise NotAllowedError("not allowed")
+        if current is Role.OWNER and actor_role is not Role.OWNER:
+            raise NotAllowedError("only an owner can remove an owner")
+    if current is Role.OWNER:
+        await _refuse_last_owner(conn, organization_id)
+    await repo.delete_membership(conn, organization_id, user_id)
+    await _audit(
+        conn,
+        "identity.member_removed",
+        actor_id,
+        "user",
+        user_id,
+        {"role": current.value},
+    )
+
+
+# --- helpers ----------------------------------------------------------------
+
+
+async def _require_platform_admin(conn: Conn, actor_id: uuid.UUID) -> None:
+    actor = await repo.get_user(conn, actor_id)
+    if (
+        actor is None
+        or actor.status is not Status.ACTIVE
+        or not actor.is_platform_admin
+    ):
+        raise NotAllowedError("not allowed")
+
+
+async def _lock_and_get_actor_role(
+    conn: Conn, actor_id: uuid.UUID, organization_id: uuid.UUID
+) -> Role:
+    # Lock first: every check below then sees a membership list that cannot
+    # change until this transaction ends. An unknown organization gives the
+    # same answer as one the actor is not in, so ids cannot be probed.
+    if not await repo.lock_organization(conn, organization_id):
+        raise NotAllowedError("not allowed")
+    actor = await repo.get_user(conn, actor_id)
+    role = await repo.get_role(conn, organization_id, actor_id)
+    if actor is None or actor.status is not Status.ACTIVE or role is None:
+        raise NotAllowedError("not allowed")
+    return role
+
+
+async def _require_member(
+    conn: Conn, organization_id: uuid.UUID, user_id: uuid.UUID
+) -> Role:
+    role = await repo.get_role(conn, organization_id, user_id)
+    if role is None:
+        raise InvalidInputError("user is not a member")
+    return role
+
+
+async def _refuse_last_owner(conn: Conn, organization_id: uuid.UUID) -> None:
+    if await repo.count_owners(conn, organization_id) <= 1:
+        raise NotAllowedError("the last owner cannot be removed or demoted")
+
+
+def _check_password_policy(password: str, user: User) -> None:
+    problem = passwords.policy_problem(password, username=user.username)
+    if problem is not None:
+        raise InvalidInputError(problem)
+
+
+def _normalize_username(username: str) -> str:
+    normalized = username.lower()
+    if not USERNAME.fullmatch(normalized):
+        raise InvalidInputError(
+            "username must be 3-32 characters: a-z, 0-9, '.', '_' or '-'"
+        )
+    return normalized
+
+
+def _normalize_email(email: str) -> str:
+    normalized = email.lower()
+    if len(normalized) > MAX_EMAIL_LENGTH or not EMAIL.fullmatch(normalized):
+        raise InvalidInputError("email is not a valid address")
+    return normalized
+
+
+def _check_name(label: str, value: str) -> str:
+    # isprintable() rejects newlines and control characters, which have no
+    # place in a name and could disturb logs or pages that show it.
+    if not 1 <= len(value) <= MAX_NAME_LENGTH or not value.isprintable():
+        raise InvalidInputError(
+            f"{label} must be 1-{MAX_NAME_LENGTH} printable characters"
+        )
+    return value
+
+
+@asynccontextmanager
+async def _conflicts_as_errors(conn: Conn) -> AsyncIterator[None]:
+    """Runs the block in a savepoint and turns unique violations into ConflictError.
+
+    The savepoint matters: a failed INSERT would otherwise abort the caller's
+    whole transaction.
+    """
+    try:
+        async with conn.transaction():
+            yield
+    except UniqueViolation as error:
+        field = UNIQUE_FIELDS.get(error.diag.constraint_name or "", "value")
+        raise ConflictError(f"{field} already exists") from None
+
+
+async def _audit(
+    conn: Conn,
+    action: str,
+    actor_id: uuid.UUID | None,
+    target_type: str,
+    target_id: uuid.UUID,
+    details: dict[str, str] | None = None,
+    *,
+    ip: IPv4Address | IPv6Address | None = None,
+) -> None:
+    event = AuditEvent(
+        action=action,
+        outcome=Outcome.SUCCESS,
+        actor_id=actor_id,
+        target_type=target_type,
+        target_id=str(target_id),
+        ip=ip,
+        details=details or {},
+    )
+    await record(conn, event)
