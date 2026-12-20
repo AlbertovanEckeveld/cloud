@@ -122,10 +122,11 @@ class _Client(ClientMixin):  # type: ignore[misc]  # Authlib is untyped
     def get_default_redirect_uri(self) -> None:
         return None  # OIDC: the client must always name it
 
-    def get_allowed_scope(self, scope: str) -> str:
-        if not scope:
-            return ""
-        return " ".join(s for s in scope.split() if s in self.client.scopes)
+    def get_allowed_scope(self, scope: str | None) -> str | None:
+        allowed = [s for s in (scope or "").split() if s in self.client.scopes]
+        # OpenID Connect only: without "openid" there is no ID token to give,
+        # so the request is refused (None: invalid_scope, to the client).
+        return " ".join(allowed) if "openid" in allowed else None
 
     def check_redirect_uri(self, redirect_uri: str) -> bool:
         return redirect_uri in self.client.redirect_uris  # exact (RFC 9700)

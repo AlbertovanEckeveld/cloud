@@ -221,6 +221,34 @@ async def test_only_the_scopes_of_the_client_are_given(
     assert reply.scope == ("openid",)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["profile email", "", "-"])
+async def test_a_request_without_openid_is_refused(
+    db: Conn, alice: User, session: str, app: OAuthClient, scope: str
+) -> None:
+    # Only OpenID Connect: a code without "openid" could never give an ID token.
+    query = params(app, scope=scope)
+
+    reply = await authorize(db, alice, session, query, decision=True)
+
+    found = redirected_params(reply)
+    assert found["error"] == ["invalid_scope"]
+    assert found["state"] == ["xyz"]
+    assert await codes(db) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_client_without_openid_gets_no_code(
+    db: Conn, alice: User, session: str
+) -> None:
+    plain = await seed_client(db, redirect_uri=REDIRECT, scopes=frozenset({"profile"}))
+
+    reply = await authorize(db, alice, session, params(plain), decision=True)
+
+    assert redirected_params(reply)["error"] == ["invalid_scope"]
+    assert await codes(db) == 0
+
+
 # --- refused without a redirect (no open redirector) --------------------------
 
 
