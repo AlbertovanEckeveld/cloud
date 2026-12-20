@@ -7,6 +7,7 @@ transaction. Input is validated here too, so callers other than HTTP routes
 """
 
 import hashlib
+import math
 import re
 import secrets
 import uuid
@@ -41,6 +42,17 @@ SESSION_TOUCH_INTERVAL = timedelta(minutes=5)
 MAX_TOKEN_LENGTH = 100
 MAX_USER_AGENT_LENGTH = 200
 
+# Login throttling. Within the window, this many failures are free; after
+# that each further attempt must wait twice as long as the one before
+# (1 s, 2 s, 4 s ...) up to the cap. A delay instead of a hard lockout: an
+# attacker can slow an account down, but never lock its owner out for long.
+THROTTLE_WINDOW = timedelta(minutes=15)
+FREE_FAILURES_PER_USERNAME = 5
+# Higher: a household shares one address, and this catches password
+# spraying (a few tries on many accounts) rather than one person mistyping.
+FREE_FAILURES_PER_IP = 20
+MAX_THROTTLE_DELAY = timedelta(minutes=15)
+
 # Unique constraint name -> the field to name in the ConflictError message.
 UNIQUE_FIELDS = {
     "users_username_key": "username",
@@ -64,6 +76,14 @@ class InvalidInputError(IdentityError):
 
 class ConflictError(IdentityError):
     pass
+
+
+class TooManyAttemptsError(IdentityError):
+    """Login refused without checking the password; try again later."""
+
+    def __init__(self, retry_after: int) -> None:
+        super().__init__("too many failed logins, try again later")
+        self.retry_after = retry_after  # whole seconds, at least 1
 
 
 # --- users and organizations (platform admins only) ------------------------
@@ -237,11 +257,19 @@ async def login(
     Always a new session, and `previous_token` (a session the browser had
     before) is revoked: a session id known before login, for example one
     planted by an attacker, never becomes a logged-in session (fixation).
+
+    Raises TooManyAttemptsError while recent failures for this username or
+    address require a wait; such an attempt is not counted itself.
     """
+    digest = _username_digest(username)
+    await _check_throttle(conn, digest, ip)
     user = await verify_password(conn, username, password)
     if user is None:
+        await repo.purge_login_failures(conn, THROTTLE_WINDOW)
+        await repo.insert_login_failure(conn, digest, ip)
         await _audit_failed_login(conn, username, ip)
         return None
+    await repo.delete_login_failures(conn, digest)
     if previous_token is not None:
         await repo.revoke_session(conn, _hash_token(previous_token))
     token = secrets.token_urlsafe(32)
@@ -278,6 +306,39 @@ async def logout(conn: Conn, token: str) -> None:
     user_id = await repo.revoke_session(conn, _hash_token(token))
     if user_id is not None:
         await _audit(conn, "identity.logout", user_id, "user", user_id)
+
+
+async def _check_throttle(
+    conn: Conn, digest: bytes, ip: IPv4Address | IPv6Address | None
+) -> None:
+    # Known and unknown usernames are counted alike, so the throttle reveals
+    # nothing about which accounts exist. Concurrent attempts may each see
+    # the count before the others add to it; the connection pool (a handful
+    # of connections) bounds that overshoot.
+    wait = _remaining_wait(
+        await repo.recent_failures_for_username(conn, digest, THROTTLE_WINDOW),
+        FREE_FAILURES_PER_USERNAME,
+    )
+    if ip is not None:
+        by_ip = await repo.recent_failures_for_ip(conn, ip, THROTTLE_WINDOW)
+        wait = max(wait, _remaining_wait(by_ip, FREE_FAILURES_PER_IP))
+    if wait > timedelta(0):
+        raise TooManyAttemptsError(math.ceil(wait.total_seconds()))
+
+
+def _remaining_wait(found: tuple[int, timedelta | None], free: int) -> timedelta:
+    failures, since_last = found
+    if failures < free or since_last is None:
+        return timedelta(0)
+    # Cap the exponent too: 2**failures would grow without bound.
+    delay = min(timedelta(seconds=2 ** min(failures - free, 20)), MAX_THROTTLE_DELAY)
+    return max(delay - since_last, timedelta(0))
+
+
+def _username_digest(username: str) -> bytes:
+    # A digest, never the typed text: that may be a password typed into the
+    # wrong field. Lowercased like the lookup, so case gives no extra tries.
+    return hashlib.sha256(username.lower().encode()).digest()
 
 
 def _hash_token(token: str) -> bytes:

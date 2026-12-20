@@ -216,3 +216,51 @@ async def revoke_user_sessions(
         " AND token_hash IS DISTINCT FROM %s",
         [user_id, keep_token_hash],
     )
+
+
+async def insert_login_failure(
+    conn: Conn, username_digest: bytes, ip: IPv4Address | IPv6Address | None
+) -> None:
+    await conn.execute(
+        "INSERT INTO login_failures (id, username_digest, ip, created_at, updated_at)"
+        " VALUES (%s, %s, %s, now(), now())",
+        [uuid.uuid7(), username_digest, ip],
+    )
+
+
+async def recent_failures_for_username(
+    conn: Conn, username_digest: bytes, window: timedelta
+) -> tuple[int, timedelta | None]:
+    """(failures within `window`, time since the latest one)."""
+    cursor = await conn.execute(
+        "SELECT count(*), now() - max(created_at) FROM login_failures"
+        " WHERE username_digest = %s AND created_at > now() - %s",
+        [username_digest, window],
+    )
+    row = await cursor.fetchone()
+    return (0, None) if row is None else (row[0], row[1])
+
+
+async def recent_failures_for_ip(
+    conn: Conn, ip: IPv4Address | IPv6Address, window: timedelta
+) -> tuple[int, timedelta | None]:
+    """(failures within `window`, time since the latest one)."""
+    cursor = await conn.execute(
+        "SELECT count(*), now() - max(created_at) FROM login_failures"
+        " WHERE ip = %s AND created_at > now() - %s",
+        [ip, window],
+    )
+    row = await cursor.fetchone()
+    return (0, None) if row is None else (row[0], row[1])
+
+
+async def delete_login_failures(conn: Conn, username_digest: bytes) -> None:
+    await conn.execute(
+        "DELETE FROM login_failures WHERE username_digest = %s", [username_digest]
+    )
+
+
+async def purge_login_failures(conn: Conn, older_than: timedelta) -> None:
+    await conn.execute(
+        "DELETE FROM login_failures WHERE created_at <= now() - %s", [older_than]
+    )

@@ -23,6 +23,9 @@ MAX_USERNAME_INPUT = 100
 MAX_PASSWORD_INPUT = 1024
 # Same text for every failure: it must not tell which part was wrong.
 LOGIN_FAILED = "Gebruikersnaam of wachtwoord onjuist."
+TOO_MANY_ATTEMPTS = (
+    "Te veel mislukte pogingen. Probeer het over {seconds} seconden opnieuw."
+)
 COOKIE_MAX_AGE = int(timedelta(days=30).total_seconds())
 
 
@@ -52,15 +55,21 @@ async def login_submit(request: Request) -> Response:
         return _page(request, "login.html", {"error": LOGIN_FAILED}, status_code=400)
 
     pool: Pool = request.state.db_pool
-    async with pool.connection() as conn:
-        result = await service.login(
-            conn,
-            username,
-            password,
-            ip=_client_ip(request),
-            user_agent=request.headers.get("user-agent", ""),
-            previous_token=request.cookies.get(SESSION_COOKIE),
-        )
+    try:
+        async with pool.connection() as conn:
+            result = await service.login(
+                conn,
+                username,
+                password,
+                ip=_client_ip(request),
+                user_agent=request.headers.get("user-agent", ""),
+                previous_token=request.cookies.get(SESSION_COOKIE),
+            )
+    except service.TooManyAttemptsError as error:
+        message = TOO_MANY_ATTEMPTS.format(seconds=error.retry_after)
+        response = _page(request, "login.html", {"error": message}, status_code=429)
+        response.headers["Retry-After"] = str(error.retry_after)
+        return response
     if result is None:
         return _page(request, "login.html", {"error": LOGIN_FAILED}, status_code=400)
 

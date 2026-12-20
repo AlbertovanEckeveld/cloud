@@ -14,7 +14,7 @@ from starlette.applications import Starlette
 from asgi_support import Response, call
 from cloud.app import create_app
 from cloud.core.config import Config, Environment, Secret
-from cloud.modules.identity import passwords, repo
+from cloud.modules.identity import passwords, repo, service
 from identity_support import seed_user
 
 PASSWORD = "correct horse battery staple"
@@ -86,6 +86,11 @@ async def app_state(
     config = Config(
         environment=Environment.DEVELOPMENT, debug=False, database_url=migrated_database
     )
+    # Every test here logs in from 127.0.0.1 and commits; without a clean
+    # table, earlier tests (or runs) would throttle the later ones.
+    async with await AsyncConnection.connect(migrated_database.reveal()) as conn:
+        await conn.execute("DELETE FROM login_failures")
+        await conn.commit()
     app = create_app(config)
     async with app.router.lifespan_context(app) as state:
         assert state is not None
@@ -205,6 +210,21 @@ async def test_wrong_password_and_unknown_user_look_the_same(
     assert b"Gebruikersnaam of wachtwoord onjuist." in wrong.body
     # The pages differ only in their fresh CSRF token, never in the message.
     assert _without_csrf(wrong.body) == _without_csrf(unknown.body)
+    assert "__Host-session" not in client.cookies
+
+
+@pytest.mark.asyncio
+async def test_too_many_failures_get_429_with_retry_after(
+    client: Client, username: str
+) -> None:
+    for _ in range(service.FREE_FAILURES_PER_USERNAME):
+        assert (await client.login(username, "not the right password")).status == 400
+
+    response = await client.login(username)
+
+    assert response.status == 429
+    assert int(response.headers["retry-after"]) >= 1
+    assert b"Te veel mislukte pogingen" in response.body
     assert "__Host-session" not in client.cookies
 
 
