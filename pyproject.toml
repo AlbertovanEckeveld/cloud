@@ -3,7 +3,10 @@ name = "ave-cloud"
 version = "0.1.0"
 description = "Self-hosted private cloud"
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "starlette>=1.11.2",
+    "uvicorn>=0.58.0",
+]
 
 [tool.uv]
 # The app runs from source (src/ on the path); no wheel is built, so no
