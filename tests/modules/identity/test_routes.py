@@ -357,7 +357,7 @@ async def test_security_headers_on_every_response(client: Client, path: str) -> 
     assert "default-src 'self'" in response.headers["content-security-policy"]
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["x-frame-options"] == "DENY"
-    assert response.headers["referrer-policy"] == "no-referrer"
+    assert response.headers["referrer-policy"] == "same-origin"
 
 
 async def _csrf_from(page: Response) -> str:

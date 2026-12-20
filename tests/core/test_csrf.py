@@ -149,5 +149,16 @@ async def test_every_response_gets_the_security_headers() -> None:
     assert "default-src 'self'" in csp
     assert "frame-ancestors 'none'" in csp
     assert response.headers["x-content-type-options"] == "nosniff"
-    assert response.headers["referrer-policy"] == "no-referrer"
+    assert response.headers["referrer-policy"] == "same-origin"
     assert response.headers["x-frame-options"] == "DENY"
+
+
+@pytest.mark.asyncio
+async def test_referrer_policy_lets_browsers_send_our_own_origin() -> None:
+    # With "no-referrer" browsers send `Origin: null` on our own form posts
+    # (Fetch spec), and OriginCheckMiddleware rightly refuses those: login
+    # would always fail. "same-origin" still sends nothing to other sites.
+    response = await call(SecurityHeadersMiddleware(ok), "GET", "/")
+
+    assert response.headers["referrer-policy"] not in {"no-referrer", ""}
+    assert response.headers["referrer-policy"] == "same-origin"

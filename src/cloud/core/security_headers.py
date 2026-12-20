@@ -14,7 +14,10 @@ HEADERS = [
         b" base-uri 'none'; object-src 'none'",
     ),
     (b"x-content-type-options", b"nosniff"),
-    (b"referrer-policy", b"no-referrer"),
+    # Not "no-referrer": then browsers send `Origin: null` on our own form
+    # posts, which the CSRF origin check must refuse. "same-origin" sends
+    # the referrer and origin only to this site, nothing to other sites.
+    (b"referrer-policy", b"same-origin"),
     # Older browsers ignore frame-ancestors; this covers them.
     (b"x-frame-options", b"DENY"),
 ]
