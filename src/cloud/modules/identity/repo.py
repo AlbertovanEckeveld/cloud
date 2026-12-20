@@ -639,8 +639,48 @@ async def get_oauth_client(conn: Conn, client_id: str) -> OAuthClient | None:
         [client_id],
     )
     row = await cursor.fetchone()
-    if row is None:
-        return None
+    return None if row is None else _oauth_client(row)
+
+
+async def get_oauth_client_by_id(conn: Conn, id: uuid.UUID) -> OAuthClient | None:
+    cursor = await conn.execute(
+        "SELECT id, client_id, name, client_type, redirect_uris, scopes, first_party"
+        " FROM oauth_clients WHERE id = %s",
+        [id],
+    )
+    row = await cursor.fetchone()
+    return None if row is None else _oauth_client(row)
+
+
+async def list_oauth_clients(conn: Conn) -> list[OAuthClient]:
+    cursor = await conn.execute(
+        "SELECT id, client_id, name, client_type, redirect_uris, scopes, first_party"
+        " FROM oauth_clients ORDER BY lower(name), id"
+    )
+    return [_oauth_client(row) for row in await cursor.fetchall()]
+
+
+async def update_oauth_client(conn: Conn, client: OAuthClient) -> None:
+    # client_id and client_type stay: apps are configured with the id.
+    await conn.execute(
+        "UPDATE oauth_clients SET name = %s, redirect_uris = %s, scopes = %s,"
+        " first_party = %s WHERE id = %s",
+        [
+            client.name,
+            list(client.redirect_uris),
+            sorted(client.scopes),
+            client.first_party,
+            client.id,
+        ],
+    )
+
+
+async def delete_oauth_client(conn: Conn, id: uuid.UUID) -> None:
+    # Codes, tokens and refresh families go with it (ON DELETE CASCADE).
+    await conn.execute("DELETE FROM oauth_clients WHERE id = %s", [id])
+
+
+def _oauth_client(row: TupleRow) -> OAuthClient:
     return OAuthClient(
         id=row[0],
         client_id=row[1],
@@ -839,6 +879,22 @@ async def revoke_user_oauth_grants(conn: Conn, user_id: uuid.UUID) -> None:
         [user_id],
     )
     await conn.execute("DELETE FROM access_tokens WHERE user_id = %s", [user_id])
+
+
+async def revoke_client_oauth_grants(conn: Conn, client_id: uuid.UUID) -> None:
+    """End this client's access for every user: families and access tokens."""
+    await conn.execute(
+        "UPDATE refresh_token_families SET revoked_at = now()"
+        " WHERE client_id = %s AND revoked_at IS NULL",
+        [client_id],
+    )
+    await conn.execute("DELETE FROM access_tokens WHERE client_id = %s", [client_id])
+
+
+async def delete_client_authorization_codes(conn: Conn, client_id: uuid.UUID) -> None:
+    await conn.execute(
+        "DELETE FROM authorization_codes WHERE client_id = %s", [client_id]
+    )
 
 
 async def purge_refresh_families(conn: Conn) -> None:

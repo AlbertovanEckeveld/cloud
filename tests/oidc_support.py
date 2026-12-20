@@ -3,14 +3,21 @@
 import base64
 import hashlib
 import secrets
+import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 
-from cloud.modules.identity import oidc_service, signing_keys
-from cloud.modules.identity.models import OAuthClient, User
+from cloud.modules.identity import oidc_service, repo, signing_keys
+from cloud.modules.identity.models import (
+    NewAccessToken,
+    NewRefreshToken,
+    OAuthClient,
+    User,
+)
 from cloud.modules.identity.oauth_server import OAuthReply, OAuthRequest
 from config_support import signing_keys_for_tests
 
@@ -19,6 +26,7 @@ type Conn = AsyncConnection[TupleRow]
 ISSUER = "https://cloud.example"
 REDIRECT = "https://app.example/callback"
 KEYS = signing_keys.load(signing_keys_for_tests())
+OFFLINE = "openid profile offline_access"
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,3 +124,47 @@ async def access_tokens(conn: Conn) -> int:
     row = await cursor.fetchone()
     assert row is not None
     return int(row[0])
+
+
+@dataclass(frozen=True, slots=True)
+class Tokens:
+    refresh: str
+    access: str
+
+
+def digest(value: str) -> bytes:
+    return hashlib.sha256(value.encode()).digest()
+
+
+async def offline_tokens(conn: Conn, user: User, client: OAuthClient) -> Tokens:
+    """A refresh family with one refresh and one access token, as /token makes."""
+    family = uuid.uuid7()
+    refresh = secrets.token_urlsafe(32)
+    access = secrets.token_urlsafe(32)
+    await repo.insert_refresh_family(
+        conn,
+        NewRefreshToken(
+            token=refresh,
+            family_id=family,
+            new_family=True,
+            client_id=client.id,
+            user_id=user.id,
+            scope=OFFLINE,
+            auth_time=datetime.now(UTC),
+        ),
+        timedelta(days=30),
+    )
+    await repo.insert_refresh_token(conn, family, digest(refresh), timedelta(days=14))
+    await repo.insert_access_token(
+        conn,
+        NewAccessToken(
+            token=access,
+            client_id=client.id,
+            user_id=user.id,
+            scope=OFFLINE,
+            family_id=family,
+        ),
+        digest(access),
+        timedelta(minutes=10),
+    )
+    return Tokens(refresh=refresh, access=access)

@@ -1,13 +1,9 @@
 """Ending app access: /revoke (RFC 7009) and the account actions that log out."""
 
-import hashlib
 import ipaddress
 import json
 import secrets
-import uuid
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 
 import pytest
 import pytest_asyncio
@@ -17,15 +13,21 @@ from psycopg.rows import TupleRow
 from cloud.core.config import Secret
 from cloud.modules.identity import oidc_service, passwords, repo, service
 from cloud.modules.identity.models import (
-    NewAccessToken,
-    NewRefreshToken,
     OAuthClient,
     Status,
     User,
 )
 from cloud.modules.identity.oauth_server import OAuthReply, OAuthRequest
 from identity_support import seed_client, seed_user
-from oidc_support import ISSUER, audit_count, body, error_of
+from oidc_support import (
+    ISSUER,
+    Tokens,
+    audit_count,
+    body,
+    digest,
+    error_of,
+    offline_tokens,
+)
 from web_support import Client
 
 type Conn = AsyncConnection[TupleRow]
@@ -36,50 +38,6 @@ IP = ipaddress.ip_address("192.0.2.43")
 OFFLINE = "openid profile offline_access"
 ALL_SCOPES = frozenset({"openid", "profile", "email", "offline_access"})
 NO_ORIGIN: list[tuple[bytes, bytes]] = []
-
-
-@dataclass(frozen=True, slots=True)
-class Tokens:
-    refresh: str
-    access: str
-
-
-def digest(value: str) -> bytes:
-    return hashlib.sha256(value.encode()).digest()
-
-
-async def offline_tokens(conn: Conn, user: User, client: OAuthClient) -> Tokens:
-    """A refresh family with one refresh and one access token, as /token makes."""
-    family = uuid.uuid7()
-    refresh = secrets.token_urlsafe(32)
-    access = secrets.token_urlsafe(32)
-    await repo.insert_refresh_family(
-        conn,
-        NewRefreshToken(
-            token=refresh,
-            family_id=family,
-            new_family=True,
-            client_id=client.id,
-            user_id=user.id,
-            scope=OFFLINE,
-            auth_time=datetime.now(UTC),
-        ),
-        timedelta(days=30),
-    )
-    await repo.insert_refresh_token(conn, family, digest(refresh), timedelta(days=14))
-    await repo.insert_access_token(
-        conn,
-        NewAccessToken(
-            token=access,
-            client_id=client.id,
-            user_id=user.id,
-            scope=OFFLINE,
-            family_id=family,
-        ),
-        digest(access),
-        timedelta(minutes=10),
-    )
-    return Tokens(refresh=refresh, access=access)
 
 
 async def revoke(

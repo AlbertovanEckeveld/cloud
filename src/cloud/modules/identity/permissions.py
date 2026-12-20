@@ -19,6 +19,8 @@ class PlatformPermission(StrEnum):
     # Create users, set passwords, disable them, reset their MFA.
     USERS_MANAGE = "users.manage"
     ORGANIZATIONS_CREATE = "organizations.create"
+    # Register, change and delete the apps that may log users in (OIDC).
+    CLIENTS_MANAGE = "clients.manage"
 
 
 class OrganizationPermission(StrEnum):

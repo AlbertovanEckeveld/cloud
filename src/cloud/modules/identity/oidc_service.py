@@ -11,8 +11,9 @@ import re
 import secrets
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
+from ipaddress import IPv4Address, IPv6Address
 from urllib.parse import urlsplit
 
 from psycopg import AsyncConnection
@@ -43,7 +44,14 @@ from cloud.modules.identity.oauth_server import (
     revoke_token,
     user_claims,
 )
-from cloud.modules.identity.service import InvalidInputError, NotAllowedError
+from cloud.modules.identity.permissions import PlatformPermission
+from cloud.modules.identity.service import (
+    IdentityError,
+    InvalidInputError,
+    NotAllowedError,
+    authorize_platform,
+    confirm_platform_admin,
+)
 from cloud.modules.identity.signing_keys import SigningKeys
 
 type Conn = AsyncConnection[TupleRow]
@@ -289,6 +297,10 @@ async def userinfo(conn: Conn, access_token: str) -> dict[str, object] | None:
     return user_claims(user, found.scope)
 
 
+class UnknownClientError(IdentityError):
+    """No OAuth client with this id (for the admin pages)."""
+
+
 async def create_client(
     conn: Conn,
     *,
@@ -296,10 +308,13 @@ async def create_client(
     redirect_uris: Sequence[str],
     scopes: Sequence[str],
     first_party: bool,
+    actor_id: uuid.UUID | None = None,
+    ip: IPv4Address | IPv6Address | None = None,
 ) -> OAuthClient:
-    """Register a public client (PKCE, no secret); only from the server's CLI.
+    """Register a public client (PKCE, no secret).
 
-    Confidential clients and an admin page follow with client management (G4).
+    Unchecked who asks: for the server's CLI. The admin page goes through
+    admin_create_client.
     """
     client = OAuthClient(
         id=uuid.uuid7(),
@@ -311,17 +326,156 @@ async def create_client(
         first_party=first_party,
     )
     await repo.insert_oauth_client(conn, client)
+    await _audit_client(
+        conn,
+        "identity.oauth_client_created",
+        client,
+        actor_id,
+        ip,
+        {"first_party": first_party, "redirect_uris": len(redirect_uris)},
+    )
+    return client
+
+
+async def list_clients(conn: Conn, actor_id: uuid.UUID) -> list[OAuthClient]:
+    await authorize_platform(conn, actor_id, PlatformPermission.CLIENTS_MANAGE)
+    return await repo.list_oauth_clients(conn)
+
+
+async def client_for_admin(
+    conn: Conn, actor_id: uuid.UUID, id: uuid.UUID
+) -> OAuthClient:
+    # Authorized before the lookup: the answer must not tell which ids exist.
+    await authorize_platform(conn, actor_id, PlatformPermission.CLIENTS_MANAGE)
+    client = await repo.get_oauth_client_by_id(conn, id)
+    if client is None:
+        raise UnknownClientError
+    return client
+
+
+async def admin_create_client(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    *,
+    name: str,
+    redirect_uris: Sequence[str],
+    scopes: Sequence[str],
+    first_party: bool,
+    admin_password: str,
+    ip: IPv4Address | IPv6Address | None,
+) -> OAuthClient | None:
+    """None if the password was wrong.
+
+    The password again because a client decides where codes go: a stolen
+    session must not be enough to send everyone's logins elsewhere.
+    """
+    await authorize_platform(conn, actor_id, PlatformPermission.CLIENTS_MANAGE)
+    # Checked before the password, so a typo costs no attempt.
+    _check_client_name(name)
+    _check_redirect_uris(redirect_uris)
+    _check_scopes(scopes)
+    if not await _confirmed(conn, actor_id, admin_password, ip):
+        return None
+    return await create_client(
+        conn,
+        name=name,
+        redirect_uris=redirect_uris,
+        scopes=scopes,
+        first_party=first_party,
+        actor_id=actor_id,
+        ip=ip,
+    )
+
+
+async def admin_update_client(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    id: uuid.UUID,
+    *,
+    name: str,
+    redirect_uris: Sequence[str],
+    scopes: Sequence[str],
+    first_party: bool,
+    admin_password: str,
+    ip: IPv4Address | IPv6Address | None,
+) -> bool:
+    """Everything but the client_id; False if the password was wrong."""
+    current = await client_for_admin(conn, actor_id, id)
+    changed = replace(
+        current,
+        name=_check_client_name(name),
+        redirect_uris=_check_redirect_uris(redirect_uris),
+        scopes=_check_scopes(scopes),
+        first_party=first_party,
+    )
+    if not await _confirmed(conn, actor_id, admin_password, ip):
+        return False
+    await repo.update_oauth_client(conn, changed)
+    # A pending code may be for a redirect URI that was just removed.
+    await repo.delete_client_authorization_codes(conn, id)
+    narrowed = not current.scopes <= changed.scopes
+    if narrowed:
+        # Otherwise a refresh family keeps a scope the client no longer has.
+        await repo.revoke_client_oauth_grants(conn, id)
+    await _audit_client(
+        conn,
+        "identity.oauth_client_updated",
+        changed,
+        actor_id,
+        ip,
+        {"scopes_narrowed": narrowed},
+    )
+    return True
+
+
+async def admin_delete_client(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    id: uuid.UUID,
+    *,
+    admin_password: str,
+    ip: IPv4Address | IPv6Address | None,
+) -> bool:
+    """Its codes and tokens go with it; False if the password was wrong."""
+    client = await client_for_admin(conn, actor_id, id)
+    if not await _confirmed(conn, actor_id, admin_password, ip):
+        return False
+    await repo.delete_oauth_client(conn, id)
+    await _audit_client(conn, "identity.oauth_client_deleted", client, actor_id, ip)
+    return True
+
+
+async def _confirmed(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    admin_password: str,
+    ip: IPv4Address | IPv6Address | None,
+) -> bool:
+    return await confirm_platform_admin(
+        conn, actor_id, PlatformPermission.CLIENTS_MANAGE, admin_password, ip
+    )
+
+
+async def _audit_client(
+    conn: Conn,
+    action: str,
+    client: OAuthClient,
+    actor_id: uuid.UUID | None,
+    ip: IPv4Address | IPv6Address | None,
+    details: Mapping[str, DetailValue] | None = None,
+) -> None:
     await record(
         conn,
         AuditEvent(
-            action="identity.oauth_client_created",
+            action=action,
             outcome=Outcome.SUCCESS,
+            actor_id=actor_id,
             target_type="oauth_client",
             target_id=client.client_id,
-            details={"first_party": first_party, "redirect_uris": len(redirect_uris)},
+            ip=ip,
+            details=details or {},
         ),
     )
-    return client
 
 
 def _check_client_name(name: str) -> str:
