@@ -7,7 +7,7 @@ from pathlib import Path
 import psycopg
 import pytest
 import pytest_asyncio
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, sql
 from psycopg.rows import TupleRow
 
 from cloud.core.config import Secret
@@ -29,15 +29,15 @@ async def conn(test_database_url: Secret) -> AsyncIterator[Conn]:
     The runner really commits, so each test gets its own schema instead of a
     rolled-back transaction; the schema is dropped afterwards.
     """
-    schema = f"migrations_test_{uuid.uuid4().hex}"
+    schema = sql.Identifier(f"migrations_test_{uuid.uuid4().hex}")
     url = test_database_url.reveal()
     async with await AsyncConnection.connect(url, autocommit=True) as connection:
-        await connection.execute(f'CREATE SCHEMA "{schema}"'.encode())
-        await connection.execute(f'SET search_path TO "{schema}"'.encode())
+        await connection.execute(sql.SQL("CREATE SCHEMA {}").format(schema))
+        await connection.execute(sql.SQL("SET search_path TO {}").format(schema))
         try:
             yield connection
         finally:
-            await connection.execute(f'DROP SCHEMA "{schema}" CASCADE'.encode())
+            await connection.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(schema))
 
 
 def write(directory: Path, name: str, sql: str) -> None:
