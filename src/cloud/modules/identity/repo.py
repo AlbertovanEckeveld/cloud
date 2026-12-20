@@ -8,6 +8,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 
 from cloud.modules.identity.models import (
+    Member,
     Membership,
     Organization,
     Passkey,
@@ -135,6 +136,24 @@ async def list_memberships(conn: Conn, user_id: uuid.UUID) -> list[Membership]:
         )
         for r in await cursor.fetchall()
     ]
+
+
+async def get_organization_by_slug(conn: Conn, slug: str) -> Organization | None:
+    cursor = await conn.execute(
+        "SELECT id, slug, name FROM organizations WHERE slug = %s", [slug]
+    )
+    row = await cursor.fetchone()
+    return None if row is None else Organization(id=row[0], slug=row[1], name=row[2])
+
+
+async def list_members(conn: Conn, organization_id: uuid.UUID) -> list[Member]:
+    cursor = await conn.execute(
+        "SELECT u.id, u.username, u.display_name, m.role"
+        " FROM organization_memberships m JOIN users u ON u.id = m.user_id"
+        " WHERE m.organization_id = %s ORDER BY u.username",
+        [organization_id],
+    )
+    return [Member(r[0], r[1], r[2], Role(r[3])) for r in await cursor.fetchall()]
 
 
 async def lock_organization(conn: Conn, organization_id: uuid.UUID) -> bool:

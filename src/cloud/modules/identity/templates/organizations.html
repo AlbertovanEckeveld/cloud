@@ -7,7 +7,7 @@
   {% if memberships %}
     <ul>
       {% for m in memberships %}
-        <li>{{ m.organization.name }} ({{ m.organization.slug }}): {{ role_name(m.role) }}</li>
+        <li><a href="/organizations/{{ m.organization.slug }}">{{ m.organization.name }}</a> ({{ m.organization.slug }}): {{ role_name(m.role) }}</li>
       {% endfor %}
     </ul>
   {% else %}

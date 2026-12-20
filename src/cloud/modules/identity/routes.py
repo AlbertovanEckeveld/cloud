@@ -2,7 +2,7 @@
 
 import ipaddress
 import uuid
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import timedelta
 from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path
@@ -22,7 +22,8 @@ from cloud.core.config import Secret
 from cloud.core.csrf import CSRF_FIELD, csrf_token, csrf_valid, set_csrf_cookie
 from cloud.core.db import Pool
 from cloud.modules.identity import passkeys, service, totp
-from cloud.modules.identity.models import Status
+from cloud.modules.identity.models import Role, Status
+from cloud.modules.identity.permissions import OrganizationPermission, role_allows
 
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 
@@ -83,6 +84,16 @@ ORGANIZATION_NOT_CREATED = (
 )
 SLUG_TAKEN = "Deze korte naam bestaat al."
 NO_SUCH_USER = "Er is geen gebruiker met deze naam."
+LAST_OWNER = (
+    "De laatste eigenaar kan niet weg of een andere rol krijgen. Maak eerst"
+    " iemand anders eigenaar."
+)
+ALREADY_MEMBER = "Deze gebruiker is al lid."
+NOT_A_MEMBER = "Deze gebruiker is geen lid."
+INVALID_MEMBER_INPUT = "Vul een gebruikersnaam in en kies een rol."
+
+# One change to the member list, run once the actor is known to be a member.
+type MemberAction = Callable[[service.Conn, uuid.UUID], Awaitable[None]]
 
 
 async def home(request: Request) -> Response:
@@ -631,6 +642,156 @@ async def organizations(request: Request) -> Response:
     return _page(request, "organizations.html", {"memberships": memberships})
 
 
+async def organization_page(request: Request) -> Response:
+    actor = current_user(request)
+    if actor is None:
+        return RedirectResponse("/login", status_code=303)
+    return await _members_page(request, actor, "identity.members_listed")
+
+
+async def member_add(request: Request) -> Response:
+    actor = current_user(request)
+    if actor is None:
+        return RedirectResponse("/login", status_code=303)
+    form = await _checked_form(request)
+    username, role = form.get("username"), _parse_role(form.get("role"))
+    attempted = "identity.member_added"
+    if (
+        role is None
+        or not isinstance(username, str)
+        or len(username) > MAX_USERNAME_INPUT
+    ):
+        return await _members_page(request, actor, attempted, INVALID_MEMBER_INPUT, 400)
+
+    async def add(conn: service.Conn, organization_id: uuid.UUID) -> None:
+        await service.add_member_by_username(
+            conn, actor.id, organization_id, username, role
+        )
+
+    done = f"/organizations/{request.path_params['slug']}"
+    return await _member_action(request, actor, attempted, add, done)
+
+
+async def member_change_role(request: Request) -> Response:
+    actor = current_user(request)
+    if actor is None:
+        return RedirectResponse("/login", status_code=303)
+    target: uuid.UUID = request.path_params["user_id"]
+    form = await _checked_form(request)
+    role = _parse_role(form.get("role"))
+    attempted = "identity.member_role_changed"
+    if role is None:
+        return await _members_page(request, actor, attempted, INVALID_MEMBER_INPUT, 400)
+
+    async def change(conn: service.Conn, organization_id: uuid.UUID) -> None:
+        await service.change_role(conn, actor.id, organization_id, target, role)
+
+    done = f"/organizations/{request.path_params['slug']}"
+    return await _member_action(request, actor, attempted, change, done)
+
+
+async def member_remove(request: Request) -> Response:
+    actor = current_user(request)
+    if actor is None:
+        return RedirectResponse("/login", status_code=303)
+    target: uuid.UUID = request.path_params["user_id"]
+    await _checked_form(request)
+
+    async def remove(conn: service.Conn, organization_id: uuid.UUID) -> None:
+        await service.remove_member(conn, actor.id, organization_id, target)
+
+    # Whoever leaves can no longer see the organization's page.
+    done = (
+        "/organizations"
+        if target == actor.id
+        else f"/organizations/{request.path_params['slug']}"
+    )
+    return await _member_action(request, actor, "identity.member_removed", remove, done)
+
+
+async def _member_action(
+    request: Request,
+    actor: CurrentUser,
+    attempted: str,
+    action: MemberAction,
+    done: str,
+) -> Response:
+    slug: str = request.path_params["slug"]
+    pool: Pool = request.state.db_pool
+    organization_id = None
+    try:
+        async with pool.connection() as conn:
+            membership = await service.organization_for_member(conn, actor.id, slug)
+            organization_id = membership.organization.id
+            await action(conn, organization_id)
+    except service.UnknownOrganizationError as error:
+        return await _organization_not_found(request, actor, attempted, error)
+    except service.LastOwnerError:
+        return await _members_page(request, actor, attempted, LAST_OWNER, 400)
+    except service.NotAllowedError:
+        return await _denied(
+            request, actor, attempted, organization_id, target_type="organization"
+        )
+    except service.ConflictError:
+        return await _members_page(request, actor, attempted, ALREADY_MEMBER, 409)
+    except service.UnknownUserError:
+        return await _members_page(request, actor, attempted, NO_SUCH_USER, 400)
+    except service.InvalidInputError:
+        return await _members_page(request, actor, attempted, NOT_A_MEMBER, 400)
+    return RedirectResponse(done, status_code=303)
+
+
+async def _members_page(
+    request: Request,
+    actor: CurrentUser,
+    attempted: str,
+    error: str | None = None,
+    status_code: int = 200,
+) -> Response:
+    slug: str = request.path_params["slug"]
+    pool: Pool = request.state.db_pool
+    try:
+        async with pool.connection() as conn:
+            membership = await service.organization_for_member(conn, actor.id, slug)
+            members = await service.list_members(
+                conn, actor.id, membership.organization.id
+            )
+    except service.UnknownOrganizationError as unknown:
+        return await _organization_not_found(request, actor, attempted, unknown)
+    role = membership.role
+    # Only which forms to show: the service checks every action again.
+    context = {
+        "organization": membership.organization,
+        "role": role,
+        "members": members,
+        "actor_id": actor.id,
+        "can_manage": role_allows(role, OrganizationPermission.MEMBERS_MANAGE),
+        "can_manage_owners": role_allows(role, OrganizationPermission.OWNERS_MANAGE),
+        "error": error,
+    }
+    return _page(request, "organization.html", context, status_code=status_code)
+
+
+async def _organization_not_found(
+    request: Request,
+    actor: CurrentUser,
+    attempted: str,
+    error: service.UnknownOrganizationError,
+) -> NoReturn:
+    # The same 404 for "does not exist" and "not yours"; only an attempt on a
+    # real organization is worth an audit event.
+    if error.organization_id is not None:
+        await _denied(
+            request,
+            actor,
+            attempted,
+            error.organization_id,
+            target_type="organization",
+            status_code=404,
+        )
+    raise HTTPException(status_code=404)
+
+
 async def _organization_not_created(
     request: Request, actor: CurrentUser, message: str, status_code: int
 ) -> Response:
@@ -740,15 +901,35 @@ async def _user_page(
 
 
 async def _denied(
-    request: Request, actor: CurrentUser, attempted: str, target: uuid.UUID | None
+    request: Request,
+    actor: CurrentUser,
+    attempted: str,
+    target: uuid.UUID | None,
+    *,
+    target_type: str = "user",
+    status_code: int = 403,
 ) -> NoReturn:
     # A connection of its own: the refused action was rolled back.
     pool: Pool = request.state.db_pool
     async with pool.connection() as conn:
         await service.record_denied(
-            conn, actor.id, attempted, target, ip=_client_ip(request)
+            conn,
+            actor.id,
+            attempted,
+            target,
+            ip=_client_ip(request),
+            target_type=target_type,
         )
-    raise HTTPException(status_code=403)
+    raise HTTPException(status_code=status_code)
+
+
+def _parse_role(value: object) -> Role | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return Role(value)
+    except ValueError:
+        return None
 
 
 def _parse_status(value: object) -> Status | None:
@@ -888,6 +1069,18 @@ routes = [
     Route("/admin/organizations", admin_organizations, methods=["GET"]),
     Route("/admin/organizations", admin_create_organization, methods=["POST"]),
     Route("/organizations", organizations, methods=["GET"]),
+    Route("/organizations/{slug}", organization_page, methods=["GET"]),
+    Route("/organizations/{slug}/members", member_add, methods=["POST"]),
+    Route(
+        "/organizations/{slug}/members/{user_id:uuid}/role",
+        member_change_role,
+        methods=["POST"],
+    ),
+    Route(
+        "/organizations/{slug}/members/{user_id:uuid}/remove",
+        member_remove,
+        methods=["POST"],
+    ),
     Route("/admin/users", admin_create_user, methods=["POST"]),
     Route("/admin/users/{user_id:uuid}", admin_user, methods=["GET"]),
     Route("/admin/users/{user_id:uuid}/status", admin_set_status, methods=["POST"]),

@@ -27,6 +27,7 @@ from cloud.core.audit import AuditEvent, Outcome, record
 from cloud.core.config import Secret
 from cloud.modules.identity import passkeys, passwords, recovery, repo, totp
 from cloud.modules.identity.models import (
+    Member,
     Membership,
     Organization,
     Passkey,
@@ -98,6 +99,25 @@ class InvalidInputError(IdentityError):
 class UnknownUserError(InvalidInputError):
     def __init__(self) -> None:
         super().__init__("user does not exist")
+
+
+class UnknownOrganizationError(IdentityError):
+    """Not found, or the actor is not a member: the same answer for both.
+
+    `organization_id` is set when it does exist, so the caller can audit the
+    attempt; it must never decide what the actor is shown.
+    """
+
+    def __init__(self, organization_id: uuid.UUID | None = None) -> None:
+        super().__init__("organization does not exist")
+        self.organization_id = organization_id
+
+
+class LastOwnerError(NotAllowedError):
+    """A rule rather than a missing right: say why, instead of refusing."""
+
+    def __init__(self) -> None:
+        super().__init__("the last owner cannot be removed or demoted")
 
 
 class ConflictError(IdentityError):
@@ -250,6 +270,7 @@ async def record_denied(
     target_id: uuid.UUID | None,
     *,
     ip: IPv4Address | IPv6Address | None,
+    target_type: str = "user",
 ) -> None:
     """Audit an admin action the actor's rights did not allow.
 
@@ -262,7 +283,7 @@ async def record_denied(
             action="identity.admin_denied",
             outcome=Outcome.DENIED,
             actor_id=actor_id,
-            target_type=None if target_id is None else "user",
+            target_type=None if target_id is None else target_type,
             target_id=None if target_id is None else str(target_id),
             ip=ip,
             details={"attempted": attempted},
@@ -1073,6 +1094,50 @@ def _check_passkey_name(name: str) -> str:
 # --- memberships (organization owners and admins) -------------------------
 
 
+async def organization_for_member(
+    conn: Conn, actor_id: uuid.UUID, slug: str
+) -> Membership:
+    """The organization and the actor's role in it, if the actor is in it."""
+    organization = (
+        await repo.get_organization_by_slug(conn, slug)
+        if SLUG.fullmatch(slug)
+        else None
+    )
+    if organization is None:
+        raise UnknownOrganizationError
+    actor = await repo.get_user(conn, actor_id)
+    role = await repo.get_role(conn, organization.id, actor_id)
+    if actor is None or actor.status is not Status.ACTIVE or role is None:
+        raise UnknownOrganizationError(organization.id)
+    return Membership(organization=organization, role=role)
+
+
+async def list_members(
+    conn: Conn, actor_id: uuid.UUID, organization_id: uuid.UUID
+) -> list[Member]:
+    actor_role = await _lock_and_get_actor_role(conn, actor_id, organization_id)
+    _authorize(actor_role, OrganizationPermission.MEMBERS_VIEW)
+    return await repo.list_members(conn, organization_id)
+
+
+async def add_member_by_username(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    username: str,
+    role: Role,
+) -> None:
+    """For the member pages, where the new member is typed as a username."""
+    # Authorized before the lookup, so only those who may add members learn
+    # whether a username exists.
+    actor_role = await _lock_and_get_actor_role(conn, actor_id, organization_id)
+    _authorize(actor_role, OrganizationPermission.MEMBERS_MANAGE)
+    user = await repo.get_user_by_username(conn, username.lower()[:MAX_TOKEN_LENGTH])
+    if user is None:
+        raise UnknownUserError
+    await add_member(conn, actor_id, organization_id, user.id, role)
+
+
 async def add_member(
     conn: Conn,
     actor_id: uuid.UUID,
@@ -1209,7 +1274,7 @@ async def _require_member(
 
 async def _refuse_last_owner(conn: Conn, organization_id: uuid.UUID) -> None:
     if await repo.count_owners(conn, organization_id) <= 1:
-        raise NotAllowedError("the last owner cannot be removed or demoted")
+        raise LastOwnerError
 
 
 def _check_password_policy(password: str, user: User) -> None:

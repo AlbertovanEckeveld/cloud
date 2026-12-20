@@ -65,3 +65,13 @@ class PasskeyCredential:
     user_id: uuid.UUID
     public_key: bytes
     sign_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class Member:
+    """One member of an organization, as the member list shows them."""
+
+    user_id: uuid.UUID
+    username: str
+    display_name: str
+    role: Role
