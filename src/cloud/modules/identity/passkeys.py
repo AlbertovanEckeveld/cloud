@@ -11,10 +11,13 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from webauthn import (
+    generate_authentication_options,
     generate_registration_options,
     options_to_json,
+    verify_authentication_response,
     verify_registration_response,
 )
+from webauthn.helpers import parse_authentication_credential_json
 from webauthn.helpers.exceptions import WebAuthnException
 from webauthn.helpers.structs import (
     AttestationConveyancePreference,
@@ -108,3 +111,62 @@ def verify_registration(
         public_key=verified.credential_public_key,
         sign_count=verified.sign_count,
     )
+
+
+def authentication_options(rp: RelyingParty, challenge: bytes) -> str:
+    """Options for navigator.credentials.get(), as JSON.
+
+    No list of allowed credentials: the device offers its own passkeys for
+    this site, so the user types nothing and we reveal no accounts.
+    """
+    options = generate_authentication_options(
+        rp_id=rp.id,
+        challenge=challenge,
+        user_verification=UserVerificationRequirement.REQUIRED,
+    )
+    return str(options_to_json(options))
+
+
+def claimed_identity(response: str) -> tuple[bytes, bytes]:
+    """(credential id, user handle) as the response claims them, unchecked.
+
+    Only for looking up the stored passkey; verify_authentication proves
+    the claim.
+    """
+    if len(response) > MAX_RESPONSE_LENGTH:
+        raise InvalidPasskeyError
+    try:
+        credential = parse_authentication_credential_json(response)
+    except WebAuthnException:
+        raise InvalidPasskeyError from None
+    user_handle = credential.response.user_handle
+    if not user_handle:
+        # A discoverable passkey always names its user; without it we
+        # cannot check that the key belongs to that user.
+        raise InvalidPasskeyError
+    return credential.raw_id, user_handle
+
+
+def verify_authentication(
+    rp: RelyingParty, response: str, challenge: bytes, public_key: bytes
+) -> int:
+    """Check the signature, origin, challenge and verification; the new
+    sign count.
+
+    The sign count is compared by the caller, not here: the library would
+    reject a clone with the same error as any bad response, and a clone
+    deserves its own audit event.
+    """
+    try:
+        verified = verify_authentication_response(
+            credential=response,
+            expected_challenge=challenge,
+            expected_rp_id=rp.id,
+            expected_origin=rp.origin,
+            credential_public_key=public_key,
+            credential_current_sign_count=0,
+            require_user_verification=True,
+        )
+    except WebAuthnException:
+        raise InvalidPasskeyError from None
+    return int(verified.new_sign_count)

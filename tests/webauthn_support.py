@@ -13,6 +13,7 @@ import struct
 from dataclasses import dataclass, field
 
 import cbor2
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
 FLAG_USER_PRESENT = 0x01
@@ -68,6 +69,51 @@ class SoftAuthenticator:
                     "clientDataJSON": b64url(json.dumps(client_data).encode()),
                     "attestationObject": b64url(attestation),
                     "transports": ["internal"],
+                },
+                "clientExtensionResults": {},
+            }
+        )
+
+    def authenticate(
+        self,
+        options_json: str,
+        user_handle: bytes,
+        *,
+        origin: str | None = None,
+        challenge: bytes | None = None,
+        rp_id: str | None = None,
+        signing_key: ec.EllipticCurvePrivateKey | None = None,
+        count_up: bool = True,
+    ) -> str:
+        """The assertion JSON a browser would send back for a login.
+
+        `count_up=False` keeps the counter still (a synced passkey reports
+        0, a cloned key repeats an old value).
+        """
+        options = json.loads(options_json)
+        if count_up:
+            self.sign_count += 1
+        client_data = json.dumps(
+            {
+                "type": "webauthn.get",
+                "challenge": b64url(challenge or from_b64url(options["challenge"])),
+                "origin": origin or self.origin,
+                "crossOrigin": False,
+            }
+        ).encode()
+        auth_data = self._auth_data(rp_id or options["rpId"], attested=False)
+        signed = auth_data + hashlib.sha256(client_data).digest()
+        signature = (signing_key or self.key).sign(signed, ec.ECDSA(hashes.SHA256()))
+        return json.dumps(
+            {
+                "id": b64url(self.credential_id),
+                "rawId": b64url(self.credential_id),
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": b64url(client_data),
+                    "authenticatorData": b64url(auth_data),
+                    "signature": b64url(signature),
+                    "userHandle": b64url(user_handle),
                 },
                 "clientExtensionResults": {},
             }

@@ -42,6 +42,9 @@ LOGIN_EXPIRED = "Inloggen is verlopen. Log opnieuw in."
 # session cookie. Holds the challenge between password and code.
 MFA_COOKIE = "__Host-mfa"
 MFA_COOKIE_MAX_AGE = int(service.CHALLENGE_LIFETIME.total_seconds())
+# The browser's claim to a passkey login challenge (like __Host-mfa).
+PASSKEY_COOKIE = "__Host-passkey"
+PASSKEY_LOGIN_FAILED = "Inloggen met deze passkey is niet gelukt."
 # Where a platform admin without MFA is held, and the only pages they can
 # reach until it is set up (see core.auth.AuthMiddleware).
 MFA_SETUP_URL = "/account/mfa"
@@ -135,6 +138,51 @@ async def login_mfa_submit(request: Request) -> Response:
         return _page(request, "login_mfa.html", {"error": WRONG_CODE}, status_code=400)
     response = _logged_in(result)
     _delete_cookie(response, MFA_COOKIE)
+    return response
+
+
+async def passkey_login_options(request: Request) -> Response:
+    await _checked_form(request)
+    pool: Pool = request.state.db_pool
+    async with pool.connection() as conn:
+        started = await service.begin_passkey_login(conn, _relying_party(request))
+    response = Response(started.options, media_type="application/json")
+    response.headers["Cache-Control"] = "no-store"
+    _set_cookie(response, PASSKEY_COOKIE, started.token, MFA_COOKIE_MAX_AGE)
+    return response
+
+
+async def passkey_login(request: Request) -> Response:
+    form = await _checked_form(request, max_part_size=passkeys.MAX_RESPONSE_LENGTH + 1)
+    answer = form.get("response")
+    if not isinstance(answer, str):
+        return _json({"error": PASSKEY_LOGIN_FAILED}, status_code=400)
+    pool: Pool = request.state.db_pool
+    try:
+        async with pool.connection() as conn:
+            result = await service.complete_passkey_login(
+                conn,
+                _relying_party(request),
+                request.cookies.get(PASSKEY_COOKIE, ""),
+                answer,
+                ip=_client_ip(request),
+                user_agent=request.headers.get("user-agent", ""),
+                previous_token=request.cookies.get(SESSION_COOKIE),
+            )
+    except service.ChallengeExpiredError:
+        response = _json({"error": LOGIN_EXPIRED}, status_code=400)
+        _delete_cookie(response, PASSKEY_COOKIE)
+        return response
+    except service.TooManyAttemptsError as error:
+        message = TOO_MANY_ATTEMPTS.format(seconds=error.retry_after)
+        response = _json({"error": message}, status_code=429)
+        response.headers["Retry-After"] = str(error.retry_after)
+        return response
+    if result is None:
+        return _json({"error": PASSKEY_LOGIN_FAILED}, status_code=400)
+    response = _json({"ok": True})
+    _set_cookie(response, SESSION_COOKIE, result.token, COOKIE_MAX_AGE)
+    _delete_cookie(response, PASSKEY_COOKIE)
     return response
 
 
@@ -426,6 +474,8 @@ routes = [
     Route("/", home, methods=["GET"]),
     Route("/login", login_page, methods=["GET"]),
     Route("/login", login_submit, methods=["POST"]),
+    Route("/login/passkey/options", passkey_login_options, methods=["POST"]),
+    Route("/login/passkey", passkey_login, methods=["POST"]),
     Route("/login/mfa", login_mfa_page, methods=["GET"]),
     Route("/login/mfa", login_mfa_submit, methods=["POST"]),
     Route("/logout", logout, methods=["POST"]),

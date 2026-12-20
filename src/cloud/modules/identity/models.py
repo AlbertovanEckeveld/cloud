@@ -47,3 +47,13 @@ class Passkey:
     name: str
     created_at: datetime
     last_used_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class PasskeyCredential:
+    """What a login needs to check a passkey's signature."""
+
+    id: uuid.UUID
+    user_id: uuid.UUID
+    public_key: bytes
+    sign_count: int

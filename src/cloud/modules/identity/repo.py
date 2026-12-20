@@ -10,6 +10,7 @@ from psycopg.rows import TupleRow
 from cloud.modules.identity.models import (
     Organization,
     Passkey,
+    PasskeyCredential,
     Role,
     Status,
     TotpCredential,
@@ -226,7 +227,7 @@ async def revoke_user_sessions(
 
 
 async def insert_login_failure(
-    conn: Conn, username_digest: bytes, ip: IPv4Address | IPv6Address | None
+    conn: Conn, username_digest: bytes | None, ip: IPv4Address | IPv6Address | None
 ) -> None:
     await conn.execute(
         "INSERT INTO login_failures (id, username_digest, ip, created_at, updated_at)"
@@ -460,3 +461,52 @@ async def take_registration_challenge(conn: Conn, user_id: uuid.UUID) -> bytes |
     )
     row = await cursor.fetchone()
     return row[0] if row is not None and row[1] else None
+
+
+async def insert_passkey_login_challenge(
+    conn: Conn, token_hash: bytes, challenge: bytes, lifetime: timedelta
+) -> None:
+    await conn.execute(
+        "INSERT INTO passkey_login_challenges (id, token_hash, challenge,"
+        " expires_at, created_at, updated_at)"
+        " VALUES (%s, %s, %s, now() + %s, now(), now())",
+        [uuid.uuid7(), token_hash, challenge, lifetime],
+    )
+
+
+async def take_passkey_login_challenge(conn: Conn, token_hash: bytes) -> bytes | None:
+    """Remove the challenge; return it only if it has not expired."""
+    cursor = await conn.execute(
+        "DELETE FROM passkey_login_challenges WHERE token_hash = %s"
+        " RETURNING challenge, expires_at > now()",
+        [token_hash],
+    )
+    row = await cursor.fetchone()
+    return row[0] if row is not None and row[1] else None
+
+
+async def purge_passkey_login_challenges(conn: Conn) -> None:
+    await conn.execute("DELETE FROM passkey_login_challenges WHERE expires_at <= now()")
+
+
+async def find_passkey(conn: Conn, credential_id: bytes) -> PasskeyCredential | None:
+    cursor = await conn.execute(
+        "SELECT id, user_id, public_key, sign_count FROM passkeys"
+        " WHERE credential_id = %s",
+        [credential_id],
+    )
+    row = await cursor.fetchone()
+    if row is None:
+        return None
+    return PasskeyCredential(
+        id=row[0], user_id=row[1], public_key=row[2], sign_count=row[3]
+    )
+
+
+async def record_passkey_use(
+    conn: Conn, passkey_id: uuid.UUID, sign_count: int
+) -> None:
+    await conn.execute(
+        "UPDATE passkeys SET sign_count = %s, last_used_at = now() WHERE id = %s",
+        [sign_count, passkey_id],
+    )

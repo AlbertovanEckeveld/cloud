@@ -397,7 +397,7 @@ async def _password_matches(conn: Conn, user_id: uuid.UUID, password: str) -> bo
 
 
 async def _record_failure(
-    conn: Conn, digest: bytes, ip: IPv4Address | IPv6Address | None
+    conn: Conn, digest: bytes | None, ip: IPv4Address | IPv6Address | None
 ) -> None:
     await repo.purge_login_failures(conn, THROTTLE_WINDOW)
     await repo.insert_login_failure(conn, digest, ip)
@@ -427,16 +427,19 @@ async def logout(conn: Conn, token: str) -> None:
 
 
 async def _check_throttle(
-    conn: Conn, digest: bytes, ip: IPv4Address | IPv6Address | None
+    conn: Conn, digest: bytes | None, ip: IPv4Address | IPv6Address | None
 ) -> None:
     # Known and unknown usernames are counted alike, so the throttle reveals
     # nothing about which accounts exist. Concurrent attempts may each see
     # the count before the others add to it; the connection pool (a handful
     # of connections) bounds that overshoot.
-    wait = _remaining_wait(
-        await repo.recent_failures_for_username(conn, digest, THROTTLE_WINDOW),
-        FREE_FAILURES_PER_USERNAME,
-    )
+    # No digest: a passkey login, where nobody typed a username.
+    wait = timedelta(0)
+    if digest is not None:
+        wait = _remaining_wait(
+            await repo.recent_failures_for_username(conn, digest, THROTTLE_WINDOW),
+            FREE_FAILURES_PER_USERNAME,
+        )
     if ip is not None:
         by_ip = await repo.recent_failures_for_ip(conn, ip, THROTTLE_WINDOW)
         wait = max(wait, _remaining_wait(by_ip, FREE_FAILURES_PER_IP))
@@ -711,6 +714,126 @@ async def finish_passkey(
             verified.sign_count,
         )
     await _audit(conn, "identity.passkey_added", user_id, "user", user_id)
+
+
+@dataclass(frozen=True, slots=True)
+class PasskeyLoginStart:
+    token: str  # for the __Host-passkey cookie only: never log it
+    options: str  # JSON for navigator.credentials.get()
+
+
+async def begin_passkey_login(
+    conn: Conn, rp: passkeys.RelyingParty
+) -> PasskeyLoginStart:
+    """A challenge for a passkey login, bound to the browser by `token`."""
+    await repo.purge_passkey_login_challenges(conn)
+    token = secrets.token_urlsafe(32)
+    challenge = passkeys.new_challenge()
+    await repo.insert_passkey_login_challenge(
+        conn, _hash_token(token), challenge, CHALLENGE_LIFETIME
+    )
+    return PasskeyLoginStart(
+        token=token, options=passkeys.authentication_options(rp, challenge)
+    )
+
+
+async def complete_passkey_login(
+    conn: Conn,
+    rp: passkeys.RelyingParty,
+    token: str,
+    response: str,
+    *,
+    ip: IPv4Address | IPv6Address | None,
+    user_agent: str,
+    previous_token: str | None = None,
+) -> LoginResult | None:
+    """A session if the passkey's answer verifies; None if it does not.
+
+    A verified passkey is two factors (the device, and the fingerprint or
+    PIN it checked), so no TOTP code follows. The challenge is used up
+    either way. Raises ChallengeExpiredError for an unknown, used or
+    expired challenge, and TooManyAttemptsError like login().
+    """
+    if not token or len(token) > MAX_TOKEN_LENGTH:
+        raise ChallengeExpiredError
+    challenge = await repo.take_passkey_login_challenge(conn, _hash_token(token))
+    if challenge is None:
+        raise ChallengeExpiredError
+    await _check_throttle(conn, None, ip)
+    user = await _verified_passkey_user(conn, rp, response, challenge, ip)
+    if user is None:
+        return None
+    if previous_token is not None:
+        await repo.revoke_session(conn, _hash_token(previous_token))
+    await repo.delete_login_failures(conn, _username_digest(user.username))
+    return await _start_session(conn, user, ip, user_agent, {"mfa": "passkey"})
+
+
+async def _verified_passkey_user(
+    conn: Conn,
+    rp: passkeys.RelyingParty,
+    response: str,
+    challenge: bytes,
+    ip: IPv4Address | IPv6Address | None,
+) -> User | None:
+    try:
+        credential_id, user_handle = passkeys.claimed_identity(response)
+    except passkeys.InvalidPasskeyError:
+        await _passkey_failed(conn, None, ip)
+        return None
+    stored = await repo.find_passkey(conn, credential_id)
+    user = None if stored is None else await repo.get_user(conn, stored.user_id)
+    if (
+        stored is None
+        or user is None
+        or user.status is not Status.ACTIVE
+        # The passkey must belong to the user it claims to log in.
+        or user_handle != user.id.bytes
+    ):
+        await _passkey_failed(conn, user, ip)
+        return None
+    try:
+        new_count = passkeys.verify_authentication(
+            rp, response, challenge, stored.public_key
+        )
+    except passkeys.InvalidPasskeyError:
+        await _passkey_failed(conn, user, ip)
+        return None
+    # A counter that does not go up, while it is in use, means a copy of the
+    # key exists somewhere. Synced passkeys always report 0: that is fine.
+    if (new_count > 0 or stored.sign_count > 0) and new_count <= stored.sign_count:
+        await record(
+            conn,
+            AuditEvent(
+                action="identity.passkey_clone_suspected",
+                outcome=Outcome.FAILURE,
+                target_type="user",
+                target_id=str(user.id),
+                ip=ip,
+            ),
+        )
+        await _passkey_failed(conn, user, ip)
+        return None
+    await repo.record_passkey_use(conn, stored.id, new_count)
+    return user
+
+
+async def _passkey_failed(
+    conn: Conn, user: User | None, ip: IPv4Address | IPv6Address | None
+) -> None:
+    digest = None if user is None else _username_digest(user.username)
+    await _record_failure(conn, digest, ip)
+    await record(
+        conn,
+        AuditEvent(
+            action="identity.login_failed",
+            outcome=Outcome.FAILURE,
+            target_type=None if user is None else "user",
+            target_id=None if user is None else str(user.id),
+            ip=ip,
+            details={"method": "passkey"},
+        ),
+    )
 
 
 async def list_passkeys(conn: Conn, user_id: uuid.UUID) -> list[Passkey]:
