@@ -1,0 +1,73 @@
+# ADR-0003: Identity Provider, eerste versie
+
+- **Status:** Geaccepteerd
+- **Datum:** 2026-12-20
+
+## Context
+
+`docs/identity-provider.md` beschrijft een eigen IAM/IdP als alternatief voor
+Authentik, in vijf fasen, dat uiteindelijk alle soorten integraties aankan
+(OIDC, OAuth 2.0, SAML, SCIM, LDAP en meer). De eigenaar kiest bewust voor
+zelf bouwen. Omdat de IdP het meest security-kritische deel van het systeem
+is, gebruiken we voor alle protocollen en crypto volwassen libraries, en testen
+we met de OpenID-conformance-suite.
+
+## Besluiten
+
+1. **Bouwvolgorde:** logging, foutafhandeling en audit-trail komen vóór de IdP.
+   De IdP moet vanaf het begin auditgebeurtenissen vastleggen. In `CLAUDE.md`
+   zijn de bouwstappen 3 en 4 daarom omgewisseld.
+2. **Omvang van de eerste versie:** fase 1 en 2 van de specificatie: de
+   identity core, inloggen met wachtwoord en MFA, sessies, het
+   autorisatiemodel en een OIDC/OAuth-provider. Federation, SAML, SCIM, LDAP en
+   de rest (fase 3 tot 5) worden later eigen bouwstappen. Het datamodel en de
+   modulegrenzen laten daar ruimte voor.
+3. **Plaats:** `modules/identity/` met de gewone indeling routes, service en
+   repo. `core/auth.py` levert alleen het type voor de huidige gebruiker en de
+   controle "inloggen verplicht"; `app.py` koppelt die aan identity. Zo blijft
+   gelden dat `core` de modules niet kent.
+4. **Library voor OIDC en OAuth:** Authlib (BSD-3). Authlib heeft geen
+   server-integratie voor Starlette, dus die koppeling schrijven we zelf. Een
+   eerste kleine verkenning stelt vast hoeveel werk dat is.
+5. **Tokens:**
+   - ID-tokens zijn JWT's, ondertekend met RS256.
+   - Access-tokens zijn opaque en kunnen worden opgevraagd via introspection.
+     JWT-access-tokens (RFC 9068) kunnen later per client worden toegevoegd.
+   - Refresh-tokens zijn opaque, worden bij elk gebruik vervangen, en
+     hergebruik trekt de hele tokenfamilie in.
+   - De database bewaart alleen hashes van tokens.
+6. **Signing keys:** PEM-bestanden buiten de database (rechten 0600, pad via de
+   config, één bestand per `kid` zodat sleutels kunnen roteren). OpenBao of
+   Vault is een optie voor later.
+7. **Multi-tenancy:** organisaties en lidmaatschappen in de IdP, met rollen per
+   organisatie. In het begin is er één organisatie, het gezin. De modules
+   scopen voorlopig op gebruiker en delen, nog niet op tenant.
+8. **MFA:** TOTP, passkeys (WebAuthn) en recovery-codes. Herstel via e-mail
+   kan niet, want er is geen mailserver; een beheerder kan een account
+   resetten.
+9. **HTML:** Jinja2 met autoescape voor de pagina's om in te loggen en
+   toestemming te geven.
+10. **Dependencies (goedgekeurd):** argon2-cffi, Authlib, webauthn, PyOTP en
+    Jinja2, plus python-multipart als Starlette dat nodig blijkt te hebben
+    voor formulieren.
+
+## Nog open
+
+- **De issuer-URL (het domein).** Die moet ook lokaal resolven en een geldig
+  certificaat hebben als internet wegvalt (ADR-0002, eis 1), bijvoorbeeld via
+  split DNS.
+
+## Gevolgen
+
+- **Sessies:** een tabel in de database. De cookie bevat een willekeurig token
+  van 256 bits, met de prefix `__Host-`, `HttpOnly`, `Secure` en
+  `SameSite=Lax`; de database bewaart alleen een SHA-256-hash. Na het inloggen
+  krijgt de gebruiker een nieuw sessie-id. De sessie verloopt na 24 uur
+  inactiviteit en na hoogstens 30 dagen.
+- **Formulieren:** een synchronizer-token tegen CSRF, naast `SameSite`.
+- **Inloggen:** wachtwoorden met Argon2id (parameters volgens RFC 9106). Rate
+  limiting per account en per IP, met de tellers in de database. Een mislukte
+  login zegt niet of het account bestaat.
+- **Testen:** de OIDC-provider wordt getest met minimaal één onafhankelijke
+  client en met de OpenID-conformance-suite. We claimen geen conformiteit
+  zonder die tests.

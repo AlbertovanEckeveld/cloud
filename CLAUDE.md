@@ -46,8 +46,9 @@ Werk van fundament naar functionaliteit. Sla geen stap over en loop niet vooruit
 
 1. Projectskelet, configuratie en tooling
 2. Database-laag en het migratiesysteem
-3. Authenticatie, sessies en autorisatiemodel (Identity & Access Management (IAM) / Identity Provider (IdP) volledig)
-4. Logging, foutafhandeling en audit-trail
+3. Logging, foutafhandeling en audit-trail (vóór de IdP: die heeft de
+   audit-trail vanaf het begin nodig, zie `docs/adr/0003-identity-provider.md`)
+4. Authenticatie, sessies en autorisatiemodel (Identity & Access Management (IAM) / Identity Provider (IdP) volledig)
 5. Storage-abstractie s3
 6. Modules uit fase 1, één voor één: notes → drive → foto's (opslag) →
    productiviteit (basis) → surveillance (basis, koppeling met Frigate)
