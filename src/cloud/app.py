@@ -19,7 +19,7 @@ from cloud.core.db import Pool, create_pool, open_pool
 from cloud.core.errors import ErrorMiddleware, http_exception_handler
 from cloud.core.logging import RequestLogMiddleware, configure_logging
 from cloud.core.security_headers import SecurityHeadersMiddleware
-from cloud.modules.identity import passwords
+from cloud.modules.identity import oidc_routes, passwords, signing_keys
 from cloud.modules.identity import routes as identity_routes
 from cloud.modules.identity import service as identity
 
@@ -34,6 +34,7 @@ class AppState(TypedDict):
     db_pool: Pool
     mfa_key: Secret
     public_origin: str
+    signing_keys: signing_keys.SigningKeys
 
 
 async def healthz(request: Request) -> PlainTextResponse:
@@ -65,6 +66,8 @@ async def resolve_user(pool: Pool, token: str) -> CurrentUser | None:
 def create_app(config: Config) -> Starlette:
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[AppState]:
+        # First: without a usable signing key the app must not start at all.
+        keys = signing_keys.load(config.signing_keys_dir)
         pool = create_pool(config.database_url)
         try:
             await open_pool(pool)
@@ -73,11 +76,16 @@ def create_app(config: Config) -> Starlette:
                 "db_pool": pool,
                 "mfa_key": config.mfa_key,
                 "public_origin": config.public_origin,
+                "signing_keys": keys,
             }
         finally:
             await pool.close()
 
-    routes = [Route("/healthz", healthz, methods=["GET"]), *identity_routes.routes]
+    routes = [
+        Route("/healthz", healthz, methods=["GET"]),
+        *identity_routes.routes,
+        *oidc_routes.routes,
+    ]
     return Starlette(
         debug=config.debug,
         routes=routes,

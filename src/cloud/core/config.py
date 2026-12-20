@@ -10,6 +10,7 @@ import ipaddress
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 from urllib.parse import urlsplit
 
 KEY_BYTES = 32
@@ -54,6 +55,9 @@ class Config:
     # Where users reach the app, e.g. https://cloud.example.org. Passkeys
     # are bound to its host name for good: decide it before anyone adds one.
     public_origin: str
+    # The PEM files that sign ID tokens (one per kid); see
+    # cloud.modules.identity.signing_keys for the checks on its contents.
+    signing_keys_dir: Path
 
 
 def load_config(environ: Mapping[str, str]) -> Config:
@@ -69,12 +73,14 @@ def load_config(environ: Mapping[str, str]) -> Config:
     database_url = load_database_url(environ)
     mfa_key = _parse_key("CLOUD_MFA_KEY", environ.get("CLOUD_MFA_KEY", ""))
     public_origin = _parse_origin(environ.get("CLOUD_PUBLIC_ORIGIN", ""))
+    signing_keys_dir = load_signing_keys_dir(environ)
     return Config(
         environment=environment,
         debug=debug,
         database_url=database_url,
         mfa_key=mfa_key,
         public_origin=public_origin,
+        signing_keys_dir=signing_keys_dir,
     )
 
 
@@ -84,6 +90,15 @@ def load_database_url(environ: Mapping[str, str]) -> Secret:
     Migrations and create-admin must not require, or see, the MFA key.
     """
     return _parse_database_url(environ.get("DATABASE_URL", ""))
+
+
+def load_signing_keys_dir(environ: Mapping[str, str]) -> Path:
+    """Only the key directory, for `make signing-key` (least privilege)."""
+    # Absolute: a relative path would depend on where the server is started.
+    path = Path(environ.get("CLOUD_SIGNING_KEYS_DIR", ""))
+    if not path.is_absolute():
+        raise ConfigError("CLOUD_SIGNING_KEYS_DIR must be an absolute path")
+    return path
 
 
 # Error messages name the variable but never echo its value: a secret pasted

@@ -1,4 +1,4 @@
-.PHONY: install dev migrate create-admin reset-mfa test lint typecheck security audit check
+.PHONY: install dev migrate create-admin reset-mfa signing-key test lint typecheck security audit check
 
 install:  ## venv exactly as in uv.lock, plus the git hooks
 	uv sync --locked
@@ -16,6 +16,9 @@ create-admin:  ## first platform admin on a fresh install; prompts for input
 
 reset-mfa:  ## remove a user's two-step verification (lost phone); prompts for input
 	PYTHONPATH=src uv run --env-file .env python -m cloud.modules.identity.reset_mfa
+
+signing-key:  ## new key for signing ID tokens in CLOUD_SIGNING_KEYS_DIR (restart after)
+	PYTHONPATH=src uv run --env-file .env python -m cloud.modules.identity.signing_keys
 
 test:  ## needs TEST_DATABASE_URL in .env (a database ending in _test)
 	uv run --env-file .env pytest
