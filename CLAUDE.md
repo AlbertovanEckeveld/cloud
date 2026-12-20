@@ -93,6 +93,7 @@ make install    # venv exact volgens uv.lock + git-hooks (gitleaks)
 make dev        # start de app lokaal op 127.0.0.1:8000 (leest .env)
 make test       # pytest
 make check      # ruff + mypy --strict + pytest + bandit + pip-audit
+make migrate    # voert migrations/*.sql uit op DATABASE_URL
 ```
 
 ## Stack
