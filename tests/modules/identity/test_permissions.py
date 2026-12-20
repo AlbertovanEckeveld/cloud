@@ -20,6 +20,7 @@ ORGANIZATION_MATRIX: dict[OrganizationPermission, set[Role]] = {
 PLATFORM_ADMIN_ONLY = {
     PlatformPermission.USERS_MANAGE,
     PlatformPermission.ORGANIZATIONS_CREATE,
+    PlatformPermission.CLIENTS_MANAGE,
 }
 
 

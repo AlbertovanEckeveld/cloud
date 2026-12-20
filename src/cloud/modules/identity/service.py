@@ -310,6 +310,37 @@ async def _confirm_admin(
         raise NotAllowedError("not allowed")
     if await repo.get_user(conn, user_id) is None:
         raise UnknownUserError
+    return await _reauthenticated(conn, actor, admin_password, ip)
+
+
+async def authorize_platform(
+    conn: Conn, actor_id: uuid.UUID, permission: PlatformPermission
+) -> None:
+    """For other parts of identity (the OIDC client pages): NotAllowedError."""
+    await _authorize_platform(conn, actor_id, permission)
+
+
+async def confirm_platform_admin(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    permission: PlatformPermission,
+    admin_password: str,
+    ip: IPv4Address | IPv6Address | None,
+) -> bool:
+    """Whether the actor holds `permission` and just typed their password.
+
+    Checks the permission itself as well, so no caller can skip it.
+    """
+    actor = await _authorize_platform(conn, actor_id, permission)
+    return await _reauthenticated(conn, actor, admin_password, ip)
+
+
+async def _reauthenticated(
+    conn: Conn,
+    actor: User,
+    admin_password: str,
+    ip: IPv4Address | IPv6Address | None,
+) -> bool:
     digest = _username_digest(actor.username)
     await _check_throttle(conn, digest, ip)
     if not await _password_matches(conn, actor.id, admin_password):

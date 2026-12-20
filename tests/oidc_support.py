@@ -3,14 +3,21 @@
 import base64
 import hashlib
 import secrets
+import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 
-from cloud.modules.identity import oidc_service, signing_keys
-from cloud.modules.identity.models import OAuthClient, User
+from cloud.modules.identity import oidc_service, repo, signing_keys
+from cloud.modules.identity.models import (
+    NewAccessToken,
+    NewRefreshToken,
+    OAuthClient,
+    User,
+)
 from cloud.modules.identity.oauth_server import OAuthReply, OAuthRequest
 from config_support import signing_keys_for_tests
 
@@ -19,6 +26,7 @@ type Conn = AsyncConnection[TupleRow]
 ISSUER = "https://cloud.example"
 REDIRECT = "https://app.example/callback"
 KEYS = signing_keys.load(signing_keys_for_tests())
+OFFLINE = "openid profile offline_access"
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,8 +42,24 @@ async def grant_for(
     conn: Conn, user: User, session: str, client: OAuthClient, scope: str
 ) -> Grant:
     verifier = secrets.token_urlsafe(48)
-    digest = hashlib.sha256(verifier.encode()).digest()
     nonce = secrets.token_urlsafe(16)
+    reply = await authorize_as(conn, user, session, client, scope, verifier, nonce)
+    assert isinstance(reply, OAuthReply) and reply.location is not None
+    code = parse_qs(urlsplit(reply.location).query)["code"][0]
+    return Grant(code=code, verifier=verifier, nonce=nonce)
+
+
+async def authorize_as(
+    conn: Conn,
+    user: User,
+    session: str,
+    client: OAuthClient,
+    scope: str,
+    verifier: str = "v" * 43,
+    nonce: str = "n",
+) -> oidc_service.ConsentNeeded | OAuthReply:
+    """A valid /authorize request of `user`, as first opened (no decision)."""
+    digest = hashlib.sha256(verifier.encode()).digest()
     query = {
         "response_type": "code",
         "client_id": client.client_id,
@@ -46,7 +70,7 @@ async def grant_for(
         "code_challenge": base64.urlsafe_b64encode(digest).rstrip(b"=").decode(),
         "code_challenge_method": "S256",
     }
-    reply = await oidc_service.authorize(
+    return await oidc_service.authorize(
         conn,
         OAuthRequest(
             method="GET",
@@ -60,9 +84,6 @@ async def grant_for(
         session_token=session,
         decision=None,
     )
-    assert isinstance(reply, OAuthReply) and reply.location is not None
-    code = parse_qs(urlsplit(reply.location).query)["code"][0]
-    return Grant(code=code, verifier=verifier, nonce=nonce)
 
 
 def fields(
@@ -116,3 +137,47 @@ async def access_tokens(conn: Conn) -> int:
     row = await cursor.fetchone()
     assert row is not None
     return int(row[0])
+
+
+@dataclass(frozen=True, slots=True)
+class Tokens:
+    refresh: str
+    access: str
+
+
+def digest(value: str) -> bytes:
+    return hashlib.sha256(value.encode()).digest()
+
+
+async def offline_tokens(conn: Conn, user: User, client: OAuthClient) -> Tokens:
+    """A refresh family with one refresh and one access token, as /token makes."""
+    family = uuid.uuid7()
+    refresh = secrets.token_urlsafe(32)
+    access = secrets.token_urlsafe(32)
+    await repo.insert_refresh_family(
+        conn,
+        NewRefreshToken(
+            token=refresh,
+            family_id=family,
+            new_family=True,
+            client_id=client.id,
+            user_id=user.id,
+            scope=OFFLINE,
+            auth_time=datetime.now(UTC),
+        ),
+        timedelta(days=30),
+    )
+    await repo.insert_refresh_token(conn, family, digest(refresh), timedelta(days=14))
+    await repo.insert_access_token(
+        conn,
+        NewAccessToken(
+            token=access,
+            client_id=client.id,
+            user_id=user.id,
+            scope=OFFLINE,
+            family_id=family,
+        ),
+        digest(access),
+        timedelta(minutes=10),
+    )
+    return Tokens(refresh=refresh, access=access)

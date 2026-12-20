@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Apps{% endblock %}
+{% block content %}
+  <h1>Apps (OIDC-clients)</h1>
+  <p><a href="/">Terug</a></p>
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  {% for title, members in groups %}
+    <h2>{{ title }}</h2>
+    <table>
+      <thead>
+        <tr><th>Naam</th><th>Client-ID</th><th>Soort</th></tr>
+      </thead>
+      <tbody>
+        {% for client in members %}
+          <tr>
+            <td><a href="/admin/clients/{{ client.id }}">{{ client.name }}</a></td>
+            <td><code>{{ client.client_id }}</code></td>
+            <td>{{ "eigen app" if client.first_party else "andere app" }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p>Er zijn nog geen apps.</p>
+  {% endfor %}
+  <h2>Nieuwe app</h2>
+  <form method="post" action="/admin/clients">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% include "_client_fields.html" %}
+    <p>
+      <label for="admin-password">Je wachtwoord</label>
+      <input id="admin-password" name="admin_password" type="password" autocomplete="current-password" maxlength="256" required>
+    </p>
+    <button type="submit">Aanmaken</button>
+  </form>
+{% endblock %}

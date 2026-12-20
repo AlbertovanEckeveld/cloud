@@ -7,7 +7,14 @@ from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 
 from cloud.modules.identity import repo
-from cloud.modules.identity.models import ClientType, OAuthClient, Status, User
+from cloud.modules.identity.models import (
+    ClientType,
+    OAuthClient,
+    Organization,
+    Role,
+    Status,
+    User,
+)
 
 
 async def seed_user(
@@ -37,8 +44,11 @@ async def seed_client(
     scopes: frozenset[str] = frozenset({"openid", "profile", "email"}),
     first_party: bool = False,
     name: str = "Testapp",
+    organization: Organization | None = None,
+    minimum_role: Role = Role.MEMBER,
 ) -> OAuthClient:
-    """A public client, inserted directly: client management comes later (G4)."""
+    """A public client, inserted directly; open to everyone unless an
+    organization is given."""
     client = OAuthClient(
         id=uuid.uuid7(),
         client_id=secrets.token_urlsafe(16),
@@ -47,6 +57,20 @@ async def seed_client(
         redirect_uris=(redirect_uri,),
         scopes=scopes,
         first_party=first_party,
+        organization_id=None if organization is None else organization.id,
+        minimum_role=None if organization is None else minimum_role,
     )
     await repo.insert_oauth_client(conn, client)
     return client
+
+
+async def seed_organization(
+    conn: AsyncConnection[TupleRow],
+    slug: str,
+    members: dict[User, Role] | None = None,
+) -> Organization:
+    organization = Organization(id=uuid.uuid7(), slug=slug, name=slug.title())
+    await repo.insert_organization(conn, organization)
+    for user, role in (members or {}).items():
+        await repo.insert_membership(conn, organization.id, user.id, role)
+    return organization

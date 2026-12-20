@@ -11,8 +11,9 @@ import re
 import secrets
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
+from ipaddress import IPv4Address, IPv6Address
 from urllib.parse import urlsplit
 
 from psycopg import AsyncConnection
@@ -24,7 +25,9 @@ from cloud.modules.identity.models import (
     AuthorizationCode,
     ClientType,
     OAuthClient,
+    Organization,
     RefreshToken,
+    Role,
     Status,
 )
 from cloud.modules.identity.oauth_server import (
@@ -43,7 +46,14 @@ from cloud.modules.identity.oauth_server import (
     revoke_token,
     user_claims,
 )
-from cloud.modules.identity.service import InvalidInputError, NotAllowedError
+from cloud.modules.identity.permissions import PlatformPermission, role_at_least
+from cloud.modules.identity.service import (
+    IdentityError,
+    InvalidInputError,
+    NotAllowedError,
+    authorize_platform,
+    confirm_platform_admin,
+)
 from cloud.modules.identity.signing_keys import SigningKeys
 
 type Conn = AsyncConnection[TupleRow]
@@ -111,6 +121,10 @@ async def authorize(
         return pending
     if client is None:  # refused by check_authorization already; never trust that
         raise NotAllowedError("not allowed")
+    if not await _may_use(conn, client, user_id):
+        # Before consent and before any code: there is nothing to agree to.
+        await _audit_access_denied(conn, client, user_id)
+        return pending.decide(False)
     if decision is None and not client.first_party:
         if pending.silent:
             return pending.consent_required()
@@ -149,6 +163,7 @@ async def token(
     """
     client = code = refresh = user = refresh_hash = None
     owner: AuthorizationCode | RefreshToken | None = None
+    shut_out = False
     if not request.repeats_a_parameter:  # refused by issue_token
         data = request.payload.data
         client = await _client(conn, data.get("client_id", ""))
@@ -165,6 +180,11 @@ async def token(
         owner = code or refresh
         if owner is not None:
             user = await repo.get_user(conn, owner.user_id)
+        if client is not None and user is not None:
+            # Again at every exchange: someone may have left the organization.
+            shut_out = not await _may_use(conn, client, user.id)
+            if shut_out:
+                user = None  # issue_token refuses: invalid_grant
     context = Context(
         client=client,
         code=code,
@@ -178,6 +198,10 @@ async def token(
             await repo.mark_refresh_token_used(conn, refresh_hash)
         await _store_new_tokens(conn, context)
     if client is not None and owner is not None:
+        if shut_out:
+            if refresh is not None:  # joining again must not bring it back
+                await repo.revoke_refresh_family(conn, refresh.family_id)
+            await _audit_access_denied(conn, client, owner.user_id)
         await _audit_exchange(conn, client, owner, reply, refreshed=refresh is not None)
     return reply
 
@@ -286,7 +310,38 @@ async def userinfo(conn: Conn, access_token: str) -> dict[str, object] | None:
     user = await repo.get_user(conn, found.user_id)
     if user is None or user.status is not Status.ACTIVE:
         return None
+    client = await repo.get_oauth_client_by_id(conn, found.client_id)
+    if client is None or not await _may_use(conn, client, user.id):
+        return None
     return user_claims(user, found.scope)
+
+
+async def _may_use(conn: Conn, client: OAuthClient, user_id: uuid.UUID) -> bool:
+    """The client's rule: every account, or members from a minimum role."""
+    if client.organization_id is None or client.minimum_role is None:
+        # Both None is open; one of them alone (the database forbids it) is not.
+        return client.organization_id is None and client.minimum_role is None
+    role = await repo.get_role(conn, client.organization_id, user_id)
+    return role_at_least(role, client.minimum_role)
+
+
+async def _audit_access_denied(
+    conn: Conn, client: OAuthClient, user_id: uuid.UUID
+) -> None:
+    await record(
+        conn,
+        AuditEvent(
+            action="identity.oauth_access_denied",
+            outcome=Outcome.DENIED,
+            actor_id=user_id,
+            target_type="oauth_client",
+            target_id=client.client_id,
+        ),
+    )
+
+
+class UnknownClientError(IdentityError):
+    """No OAuth client with this id (for the admin pages)."""
 
 
 async def create_client(
@@ -296,10 +351,15 @@ async def create_client(
     redirect_uris: Sequence[str],
     scopes: Sequence[str],
     first_party: bool,
+    organization_id: uuid.UUID | None,
+    minimum_role: Role | None,
+    actor_id: uuid.UUID | None = None,
+    ip: IPv4Address | IPv6Address | None = None,
 ) -> OAuthClient:
-    """Register a public client (PKCE, no secret); only from the server's CLI.
+    """Register a public client (PKCE, no secret).
 
-    Confidential clients and an admin page follow with client management (G4).
+    Unchecked who asks: for the server's CLI. The admin page goes through
+    admin_create_client.
     """
     client = OAuthClient(
         id=uuid.uuid7(),
@@ -309,19 +369,200 @@ async def create_client(
         redirect_uris=_check_redirect_uris(redirect_uris),
         scopes=_check_scopes(scopes),
         first_party=first_party,
+        organization_id=organization_id,
+        minimum_role=minimum_role,
     )
+    await _check_access(conn, organization_id, minimum_role)
     await repo.insert_oauth_client(conn, client)
+    await _audit_client(
+        conn,
+        "identity.oauth_client_created",
+        client,
+        actor_id,
+        ip,
+        {"first_party": first_party, "redirect_uris": len(redirect_uris)},
+    )
+    return client
+
+
+async def list_clients(conn: Conn, actor_id: uuid.UUID) -> list[OAuthClient]:
+    await authorize_platform(conn, actor_id, PlatformPermission.CLIENTS_MANAGE)
+    return await repo.list_oauth_clients(conn)
+
+
+async def organizations_for_clients(
+    conn: Conn, actor_id: uuid.UUID
+) -> list[Organization]:
+    """The organizations an app can be bound to, for the client pages."""
+    await authorize_platform(conn, actor_id, PlatformPermission.CLIENTS_MANAGE)
+    return await repo.list_organizations(conn)
+
+
+async def client_for_admin(
+    conn: Conn, actor_id: uuid.UUID, id: uuid.UUID
+) -> OAuthClient:
+    # Authorized before the lookup: the answer must not tell which ids exist.
+    await authorize_platform(conn, actor_id, PlatformPermission.CLIENTS_MANAGE)
+    client = await repo.get_oauth_client_by_id(conn, id)
+    if client is None:
+        raise UnknownClientError
+    return client
+
+
+async def admin_create_client(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    *,
+    name: str,
+    redirect_uris: Sequence[str],
+    scopes: Sequence[str],
+    first_party: bool,
+    organization_id: uuid.UUID | None,
+    minimum_role: Role | None,
+    admin_password: str,
+    ip: IPv4Address | IPv6Address | None,
+) -> OAuthClient | None:
+    """None if the password was wrong.
+
+    The password again because a client decides where codes go: a stolen
+    session must not be enough to send everyone's logins elsewhere.
+    """
+    await authorize_platform(conn, actor_id, PlatformPermission.CLIENTS_MANAGE)
+    # Checked before the password, so a typo costs no attempt.
+    _check_client_name(name)
+    _check_redirect_uris(redirect_uris)
+    _check_scopes(scopes)
+    await _check_access(conn, organization_id, minimum_role)
+    if not await _confirmed(conn, actor_id, admin_password, ip):
+        return None
+    return await create_client(
+        conn,
+        name=name,
+        redirect_uris=redirect_uris,
+        scopes=scopes,
+        first_party=first_party,
+        organization_id=organization_id,
+        minimum_role=minimum_role,
+        actor_id=actor_id,
+        ip=ip,
+    )
+
+
+async def admin_update_client(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    id: uuid.UUID,
+    *,
+    name: str,
+    redirect_uris: Sequence[str],
+    scopes: Sequence[str],
+    first_party: bool,
+    organization_id: uuid.UUID | None,
+    minimum_role: Role | None,
+    admin_password: str,
+    ip: IPv4Address | IPv6Address | None,
+) -> bool:
+    """Everything but the client_id; False if the password was wrong.
+
+    A stricter access rule needs no revoking here: it is checked again at
+    every refresh and userinfo call.
+    """
+    current = await client_for_admin(conn, actor_id, id)
+    changed = replace(
+        current,
+        name=_check_client_name(name),
+        redirect_uris=_check_redirect_uris(redirect_uris),
+        scopes=_check_scopes(scopes),
+        first_party=first_party,
+        organization_id=organization_id,
+        minimum_role=minimum_role,
+    )
+    await _check_access(conn, organization_id, minimum_role)
+    if not await _confirmed(conn, actor_id, admin_password, ip):
+        return False
+    await repo.update_oauth_client(conn, changed)
+    # A pending code may be for a redirect URI that was just removed.
+    await repo.delete_client_authorization_codes(conn, id)
+    narrowed = not current.scopes <= changed.scopes
+    if narrowed:
+        # Otherwise a refresh family keeps a scope the client no longer has.
+        await repo.revoke_client_oauth_grants(conn, id)
+    await _audit_client(
+        conn,
+        "identity.oauth_client_updated",
+        changed,
+        actor_id,
+        ip,
+        {"scopes_narrowed": narrowed},
+    )
+    return True
+
+
+async def admin_delete_client(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    id: uuid.UUID,
+    *,
+    admin_password: str,
+    ip: IPv4Address | IPv6Address | None,
+) -> bool:
+    """Its codes and tokens go with it; False if the password was wrong."""
+    client = await client_for_admin(conn, actor_id, id)
+    if not await _confirmed(conn, actor_id, admin_password, ip):
+        return False
+    await repo.delete_oauth_client(conn, id)
+    await _audit_client(conn, "identity.oauth_client_deleted", client, actor_id, ip)
+    return True
+
+
+async def _confirmed(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    admin_password: str,
+    ip: IPv4Address | IPv6Address | None,
+) -> bool:
+    return await confirm_platform_admin(
+        conn, actor_id, PlatformPermission.CLIENTS_MANAGE, admin_password, ip
+    )
+
+
+async def _audit_client(
+    conn: Conn,
+    action: str,
+    client: OAuthClient,
+    actor_id: uuid.UUID | None,
+    ip: IPv4Address | IPv6Address | None,
+    details: Mapping[str, DetailValue] | None = None,
+) -> None:
+    rule: dict[str, DetailValue] = {
+        "organization": None
+        if client.organization_id is None
+        else str(client.organization_id),
+        "minimum_role": None if client.minimum_role is None else client.minimum_role,
+    }
     await record(
         conn,
         AuditEvent(
-            action="identity.oauth_client_created",
+            action=action,
             outcome=Outcome.SUCCESS,
+            actor_id=actor_id,
             target_type="oauth_client",
             target_id=client.client_id,
-            details={"first_party": first_party, "redirect_uris": len(redirect_uris)},
+            ip=ip,
+            details={**(details or {}), **rule},
         ),
     )
-    return client
+
+
+async def _check_access(
+    conn: Conn, organization_id: uuid.UUID | None, minimum_role: Role | None
+) -> None:
+    if (organization_id is None) != (minimum_role is None):
+        raise InvalidInputError("an organization needs a minimum role, and back")
+    if organization_id is not None and not await repo.organization_exists(
+        conn, organization_id
+    ):
+        raise InvalidInputError("no such organization")
 
 
 def _check_client_name(name: str) -> str:
