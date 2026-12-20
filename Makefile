@@ -8,8 +8,8 @@ dev:  ## local only (127.0.0.1); needs .env, copy it from .env.example
 	uv run --env-file .env uvicorn --factory cloud.app:build_app \
 		--app-dir src --host 127.0.0.1 --port 8000 --reload --no-server-header
 
-test:
-	uv run pytest
+test:  ## needs TEST_DATABASE_URL in .env (a database ending in _test)
+	uv run --env-file .env pytest
 
 lint:
 	uv run ruff check

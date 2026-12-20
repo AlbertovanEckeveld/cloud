@@ -77,3 +77,19 @@ def test_build_app_reads_the_environment(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setenv("DATABASE_URL", DB_URL.reveal())
 
     assert build_app().debug is True
+
+
+@pytest.mark.asyncio
+async def test_lifespan_opens_and_closes_the_pool(test_database_url: Secret) -> None:
+    config = Config(
+        environment=Environment.DEVELOPMENT, debug=False, database_url=test_database_url
+    )
+    app = create_app(config)
+
+    async with app.router.lifespan_context(app) as state:
+        assert state is not None
+        pool = state["db_pool"]
+        async with pool.connection() as conn:
+            await conn.execute("SELECT 1")
+
+    assert pool.closed
