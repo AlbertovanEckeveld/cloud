@@ -6,7 +6,7 @@ install:  ## venv exactly as in uv.lock, plus the git hooks
 
 dev:  ## local only (127.0.0.1); needs .env, copy it from .env.example
 	uv run --env-file .env uvicorn --factory cloud.app:build_app \
-		--app-dir src --host 127.0.0.1 --port 8000 --reload --no-server-header
+		--app-dir src --host 127.0.0.1 --port 8000 --reload --no-server-header --no-access-log
 
 migrate:  ## applies migrations/*.sql to DATABASE_URL from .env
 	PYTHONPATH=src uv run --env-file .env python -m cloud.core.migrations

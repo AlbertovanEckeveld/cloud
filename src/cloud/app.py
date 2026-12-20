@@ -6,12 +6,16 @@ from contextlib import asynccontextmanager
 from typing import TypedDict
 
 from starlette.applications import Starlette
+from starlette.exceptions import HTTPException
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 
 from cloud.core.config import Config, load_config
 from cloud.core.db import Pool, create_pool, open_pool
+from cloud.core.errors import ErrorMiddleware, http_exception_handler
+from cloud.core.logging import RequestLogMiddleware, configure_logging
 
 
 class AppState(TypedDict):
@@ -37,9 +41,19 @@ def create_app(config: Config) -> Starlette:
             await pool.close()
 
     routes = [Route("/healthz", healthz, methods=["GET"])]
-    return Starlette(debug=config.debug, routes=routes, lifespan=lifespan)
+    return Starlette(
+        debug=config.debug,
+        routes=routes,
+        # Order matters: ErrorMiddleware must run inside RequestLogMiddleware,
+        # so a crash is reported with the request id still known.
+        middleware=[Middleware(RequestLogMiddleware), Middleware(ErrorMiddleware)],
+        exception_handlers={HTTPException: http_exception_handler},
+        lifespan=lifespan,
+    )
 
 
 def build_app() -> Starlette:
     """Entry point for uvicorn (`--factory`): config comes from the environment."""
-    return create_app(load_config(os.environ))
+    config = load_config(os.environ)
+    configure_logging(debug=config.debug)
+    return create_app(config)

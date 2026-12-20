@@ -1,5 +1,6 @@
+import logging
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 import psycopg
@@ -60,3 +61,27 @@ async def db(migrated_database: Secret) -> AsyncIterator[AsyncConnection[TupleRo
             yield conn
         finally:
             await conn.rollback()
+
+
+LOGGERS = ["", "uvicorn", "uvicorn.error", "uvicorn.access"]
+
+
+@pytest.fixture
+def restore_logging() -> Iterator[None]:
+    """configure_logging changes global state; put it back for other tests."""
+    saved = [
+        (
+            logging.getLogger(n),
+            logging.getLogger(n).handlers[:],
+            logging.getLogger(n).level,
+            logging.getLogger(n).propagate,
+            logging.getLogger(n).disabled,
+        )
+        for n in LOGGERS
+    ]
+    yield
+    for logger, handlers, level, propagate, disabled in saved:
+        logger.handlers[:] = handlers
+        logger.setLevel(level)
+        logger.propagate = propagate
+        logger.disabled = disabled
