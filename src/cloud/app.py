@@ -13,7 +13,7 @@ from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 
 from cloud.core.auth import AuthMiddleware, CurrentUser
-from cloud.core.config import Config, load_config
+from cloud.core.config import Config, Secret, load_config
 from cloud.core.csrf import OriginCheckMiddleware
 from cloud.core.db import Pool, create_pool, open_pool
 from cloud.core.errors import ErrorMiddleware, http_exception_handler
@@ -32,6 +32,7 @@ class AppState(TypedDict):
     """Shared resources, available to requests as `request.state`."""
 
     db_pool: Pool
+    mfa_key: Secret
 
 
 async def healthz(request: Request) -> PlainTextResponse:
@@ -61,7 +62,7 @@ def create_app(config: Config) -> Starlette:
         try:
             await open_pool(pool)
             await passwords.prewarm()
-            yield {"db_pool": pool}
+            yield {"db_pool": pool, "mfa_key": config.mfa_key}
         finally:
             await pool.close()
 

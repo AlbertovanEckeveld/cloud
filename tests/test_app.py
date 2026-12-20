@@ -3,12 +3,11 @@ from starlette.applications import Starlette
 
 from asgi_support import call
 from cloud.app import build_app, create_app
-from cloud.core.config import Config, Environment, Secret
+from cloud.core.config import Environment, Secret
+from config_support import make_config, random_mfa_key
 
 DB_URL = Secret("postgresql://user:pw-not-real@db.invalid:5432/app")
-PRODUCTION = Config(
-    environment=Environment.PRODUCTION, debug=False, database_url=DB_URL
-)
+PRODUCTION = make_config(DB_URL)
 
 
 async def request(app: Starlette, method: str, path: str) -> tuple[int, bytes]:
@@ -37,9 +36,7 @@ async def test_unknown_path_is_not_found() -> None:
 
 
 def test_debug_follows_config() -> None:
-    development = Config(
-        environment=Environment.DEVELOPMENT, debug=True, database_url=DB_URL
-    )
+    development = make_config(DB_URL, environment=Environment.DEVELOPMENT, debug=True)
 
     assert create_app(development).debug is True
     assert create_app(PRODUCTION).debug is False
@@ -50,15 +47,14 @@ def test_build_app_reads_the_environment(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setenv("CLOUD_ENV", "development")
     monkeypatch.setenv("CLOUD_DEBUG", "true")
     monkeypatch.setenv("DATABASE_URL", DB_URL.reveal())
+    monkeypatch.setenv("CLOUD_MFA_KEY", random_mfa_key().reveal())
 
     assert build_app().debug is True
 
 
 @pytest.mark.asyncio
 async def test_lifespan_opens_and_closes_the_pool(test_database_url: Secret) -> None:
-    config = Config(
-        environment=Environment.DEVELOPMENT, debug=False, database_url=test_database_url
-    )
+    config = make_config(test_database_url, environment=Environment.DEVELOPMENT)
     app = create_app(config)
 
     async with app.router.lifespan_context(app) as state:

@@ -2,117 +2,17 @@
 
 import re
 import uuid
-from collections.abc import AsyncIterator, Mapping
-from http.cookies import SimpleCookie
-from urllib.parse import urlencode
+from collections.abc import Mapping
 
 import pytest
-import pytest_asyncio
 from psycopg import AsyncConnection
 from starlette.applications import Starlette
 
-from asgi_support import Response, call
-from cloud.app import create_app
-from cloud.core.config import Config, Environment, Secret
+from asgi_support import Response
+from cloud.core.config import Secret
 from cloud.modules.identity import passwords, repo, service
 from identity_support import seed_user
-
-PASSWORD = "correct horse battery staple"
-ORIGIN = b"http://testserver"
-HOST = b"testserver"
-
-
-class Client:
-    """A minimal browser: keeps cookies, sends Host and Origin like a real one."""
-
-    def __init__(self, app: Starlette, state: Mapping[str, object]) -> None:
-        self.app = app
-        self.state = dict(state)
-        self.cookies: dict[str, str] = {}
-
-    async def get(self, path: str) -> Response:
-        return await self._send("GET", path, b"", [])
-
-    async def post(
-        self,
-        path: str,
-        fields: dict[str, str],
-        extra_headers: list[tuple[bytes, bytes]] | None = None,
-    ) -> Response:
-        body = urlencode(fields).encode()
-        headers = [
-            (b"content-type", b"application/x-www-form-urlencoded"),
-            (b"content-length", str(len(body)).encode()),
-            *(extra_headers if extra_headers is not None else [(b"origin", ORIGIN)]),
-        ]
-        return await self._send("POST", path, body, headers)
-
-    async def _send(
-        self, method: str, path: str, body: bytes, headers: list[tuple[bytes, bytes]]
-    ) -> Response:
-        all_headers = [(b"host", HOST), *headers]
-        if self.cookies:
-            cookie = "; ".join(f"{k}={v}" for k, v in self.cookies.items())
-            all_headers.append((b"cookie", cookie.encode()))
-        response = await call(
-            self.app, method, path, headers=all_headers, state=self.state, body=body
-        )
-        for header in response.set_cookies:
-            for name, morsel in SimpleCookie(header).items():
-                if morsel["max-age"] == "0" or not morsel.value.strip('"'):
-                    self.cookies.pop(name, None)
-                else:
-                    self.cookies[name] = morsel.value
-        return response
-
-    async def csrf(self) -> str:
-        page = await self.get("/login")
-        found = re.search(rb'name="csrf_token" value="([^"]+)"', page.body)
-        assert found is not None
-        return found.group(1).decode()
-
-    async def login(self, username: str, password: str = PASSWORD) -> Response:
-        token = await self.csrf()
-        return await self.post(
-            "/login",
-            {"csrf_token": token, "username": username, "password": password},
-        )
-
-
-@pytest_asyncio.fixture
-async def app_state(
-    migrated_database: Secret,
-) -> AsyncIterator[tuple[Starlette, Mapping[str, object]]]:
-    config = Config(
-        environment=Environment.DEVELOPMENT, debug=False, database_url=migrated_database
-    )
-    # Every test here logs in from 127.0.0.1 and commits; without a clean
-    # table, earlier tests (or runs) would throttle the later ones.
-    async with await AsyncConnection.connect(migrated_database.reveal()) as conn:
-        await conn.execute("DELETE FROM login_failures")
-        await conn.commit()
-    app = create_app(config)
-    async with app.router.lifespan_context(app) as state:
-        assert state is not None
-        yield app, state
-
-
-@pytest.fixture
-def client(app_state: tuple[Starlette, Mapping[str, object]]) -> Client:
-    return Client(*app_state)
-
-
-@pytest_asyncio.fixture
-async def username(migrated_database: Secret) -> str:
-    """A committed user with a password: the app uses its own connections."""
-    name = f"u{uuid.uuid4().hex[:12]}"
-    async with await AsyncConnection.connect(migrated_database.reveal()) as conn:
-        user = await seed_user(conn, name)
-        await repo.set_password_hash(
-            conn, user.id, await passwords.hash_password(PASSWORD)
-        )
-        await conn.commit()
-    return name
+from web_support import PASSWORD, Client, csrf_from
 
 
 def cookie_header(response: Response, name: str) -> str:
@@ -156,7 +56,7 @@ async def test_full_login_and_logout(client: Client, username: str) -> None:
     # A logged-in user has no business on the login page.
     assert (await client.get("/login")).status == 303
 
-    token = await _csrf_from(home)
+    token = await csrf_from(home)
     out = await client.post("/logout", {"csrf_token": token})
     assert out.status == 303
     assert out.headers["location"] == "/login"
@@ -171,7 +71,7 @@ async def test_logged_out_session_cookie_no_longer_works(
     await client.login(username)
     stolen = client.cookies["__Host-session"]
     home = await client.get("/")
-    await client.post("/logout", {"csrf_token": await _csrf_from(home)})
+    await client.post("/logout", {"csrf_token": await csrf_from(home)})
 
     client.cookies["__Host-session"] = stolen
 
@@ -358,12 +258,6 @@ async def test_security_headers_on_every_response(client: Client, path: str) -> 
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["x-frame-options"] == "DENY"
     assert response.headers["referrer-policy"] == "same-origin"
-
-
-async def _csrf_from(page: Response) -> str:
-    found = re.search(rb'name="csrf_token" value="([^"]+)"', page.body)
-    assert found is not None
-    return found.group(1).decode()
 
 
 def _without_csrf(body: bytes) -> bytes:

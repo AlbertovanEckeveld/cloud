@@ -5,10 +5,13 @@ description = "Self-hosted private cloud"
 requires-python = ">=3.14"
 dependencies = [
     "argon2-cffi>=25.1.0",
+    "cryptography>=51.0.1",
     "jinja2>=3.1.6",
     "psycopg-pool>=3.3.4",
     "psycopg[binary]>=3.3.10",
+    "pyotp>=2.12.5",
     "python-multipart>=0.0.37",
+    "segno>=1.6.6",
     "starlette>=1.11.2",
     "uvicorn>=0.58.0",
 ]

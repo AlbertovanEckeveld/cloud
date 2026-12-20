@@ -14,7 +14,7 @@ from collections.abc import Mapping
 import psycopg
 from psycopg import AsyncConnection
 
-from cloud.core.config import ConfigError, load_config
+from cloud.core.config import ConfigError, load_database_url
 from cloud.modules.identity import service
 from cloud.modules.identity.service import IdentityError
 
@@ -25,7 +25,7 @@ class BootstrapInputError(Exception):
 
 def main(environ: Mapping[str, str]) -> int:
     try:
-        database_url = load_config(environ).database_url
+        database_url = load_database_url(environ)
         username = input("username: ")
         display_name = input("display name: ")
         password = getpass.getpass("password: ")

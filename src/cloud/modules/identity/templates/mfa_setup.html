@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Tweestapsverificatie instellen{% endblock %}
+{% block content %}
+  <h1>Tweestapsverificatie instellen</h1>
+  <ol>
+    <li>Scan deze code met je authenticator-app.</li>
+    <li>Kun je niet scannen? Voer dan deze sleutel in:
+      <code id="totp-secret">{{ secret_groups }}</code></li>
+    <li>Vul de code van zes cijfers in die de app nu toont.</li>
+  </ol>
+  {{ qr_svg }}
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  <form method="post" action="/account/mfa/confirm">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <p>
+      <label for="code">Code</label>
+      <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required autofocus>
+    </p>
+    <button type="submit">Bevestigen</button>
+  </form>
+{% endblock %}

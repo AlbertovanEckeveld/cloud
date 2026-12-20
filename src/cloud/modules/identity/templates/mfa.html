@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Tweestapsverificatie{% endblock %}
+{% block content %}
+  <h1>Tweestapsverificatie</h1>
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  {% if active %}
+    <p>Tweestapsverificatie staat aan.</p>
+  {% else %}
+    <p>Tweestapsverificatie staat uit. Met een authenticator-app op je telefoon
+      is je account ook veilig als iemand je wachtwoord kent.</p>
+    <form method="post" action="/account/mfa/setup">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit">Instellen</button>
+    </form>
+  {% endif %}
+  <p><a href="/">Terug</a></p>
+{% endblock %}

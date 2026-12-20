@@ -4,10 +4,14 @@ Every value is validated here, so the rest of the code can trust `Config`.
 Invalid configuration stops the app instead of falling back to a default.
 """
 
+import base64
+import binascii
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from urllib.parse import urlsplit
+
+KEY_BYTES = 32
 
 
 class ConfigError(Exception):
@@ -44,6 +48,8 @@ class Config:
     environment: Environment
     debug: bool
     database_url: Secret
+    # Encrypts MFA secrets at rest (AES-256-GCM): base64url of 32 bytes.
+    mfa_key: Secret
 
 
 def load_config(environ: Mapping[str, str]) -> Config:
@@ -56,8 +62,22 @@ def load_config(environ: Mapping[str, str]) -> Config:
     debug = _parse_bool("CLOUD_DEBUG", environ.get("CLOUD_DEBUG", "false"))
     if debug and environment is Environment.PRODUCTION:
         raise ConfigError("CLOUD_DEBUG must not be true when CLOUD_ENV is production")
-    database_url = _parse_database_url(environ.get("DATABASE_URL", ""))
-    return Config(environment=environment, debug=debug, database_url=database_url)
+    database_url = load_database_url(environ)
+    mfa_key = _parse_key("CLOUD_MFA_KEY", environ.get("CLOUD_MFA_KEY", ""))
+    return Config(
+        environment=environment,
+        debug=debug,
+        database_url=database_url,
+        mfa_key=mfa_key,
+    )
+
+
+def load_database_url(environ: Mapping[str, str]) -> Secret:
+    """Only DATABASE_URL, for commands that need nothing else (least privilege).
+
+    Migrations and create-admin must not require, or see, the MFA key.
+    """
+    return _parse_database_url(environ.get("DATABASE_URL", ""))
 
 
 # Error messages name the variable but never echo its value: a secret pasted
@@ -86,4 +106,20 @@ def _parse_database_url(value: str) -> Secret:
     parts = urlsplit(value)
     if parts.scheme not in ("postgresql", "postgres") or not parts.hostname:
         raise ConfigError("DATABASE_URL must be a postgresql:// URL with a host")
+    return Secret(value)
+
+
+def _parse_key(name: str, value: str) -> Secret:
+    # No default and no fallback: without the key, stored MFA secrets cannot
+    # be read, and a made-up key would silently lock everyone out.
+    try:
+        decoded = base64.b64decode(value.encode("ascii"), altchars=b"-_", validate=True)
+    except binascii.Error, UnicodeEncodeError:
+        decoded = b""
+    if len(decoded) != KEY_BYTES:
+        raise ConfigError(
+            f"{name} must be base64url of {KEY_BYTES} random bytes"
+            " (generate: python -c 'import secrets, base64;"
+            " print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())')"
+        )
     return Secret(value)

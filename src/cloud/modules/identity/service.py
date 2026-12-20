@@ -10,6 +10,7 @@ import hashlib
 import math
 import re
 import secrets
+import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -22,7 +23,8 @@ from psycopg.errors import UniqueViolation
 from psycopg.rows import TupleRow
 
 from cloud.core.audit import AuditEvent, Outcome, record
-from cloud.modules.identity import passwords, repo
+from cloud.core.config import Secret
+from cloud.modules.identity import passwords, repo, totp
 from cloud.modules.identity.models import Organization, Role, Status, User
 
 type Conn = AsyncConnection[TupleRow]
@@ -361,6 +363,64 @@ async def _audit_failed_login(
         ip=ip,
     )
     await record(conn, event)
+
+
+# --- two-step verification: TOTP (only for the user themselves) -------------
+
+
+@dataclass(frozen=True, slots=True)
+class TotpEnrollment:
+    secret: str  # shown once, for the authenticator app: never log or store it
+    uri: str
+
+
+async def begin_totp(conn: Conn, key: Secret, user_id: uuid.UUID) -> TotpEnrollment:
+    """A fresh, not yet active secret; replaces an earlier unconfirmed one.
+
+    An active secret is never replaced here: changing the factor must go
+    through disabling it, with its own checks.
+    """
+    user = await repo.get_user(conn, user_id)
+    if user is None:
+        raise NotAllowedError("not allowed")
+    secret = totp.new_secret()
+    if not await repo.set_pending_totp(
+        conn, user_id, totp.encrypt(key, user_id, secret)
+    ):
+        raise ConflictError("two-step verification is already set up")
+    return TotpEnrollment(secret=secret, uri=totp.enrollment_uri(secret, user.username))
+
+
+async def confirm_totp(conn: Conn, key: Secret, user_id: uuid.UUID, code: str) -> None:
+    """Activate the pending secret, if `code` proves the app has it."""
+    found = await repo.get_totp(conn, user_id)
+    if found is None or found.confirmed:
+        raise InvalidInputError("start setting up two-step verification first")
+    secret = totp.decrypt(key, user_id, found.secret_ciphertext)
+    step = totp.matching_step(secret, code, time.time())
+    if step is None:
+        raise InvalidInputError("the code is not correct")
+    if not await repo.confirm_totp(conn, user_id, step):
+        # Confirmed by a parallel request in the meantime.
+        raise InvalidInputError("start setting up two-step verification first")
+    await _audit(conn, "identity.mfa_enabled", user_id, "user", user_id)
+
+
+async def pending_totp(
+    conn: Conn, key: Secret, user_id: uuid.UUID
+) -> TotpEnrollment | None:
+    """The unconfirmed secret again (after a typo), never an active one."""
+    found = await repo.get_totp(conn, user_id)
+    user = await repo.get_user(conn, user_id)
+    if found is None or found.confirmed or user is None:
+        return None
+    secret = totp.decrypt(key, user_id, found.secret_ciphertext)
+    return TotpEnrollment(secret=secret, uri=totp.enrollment_uri(secret, user.username))
+
+
+async def has_totp(conn: Conn, user_id: uuid.UUID) -> bool:
+    found = await repo.get_totp(conn, user_id)
+    return found is not None and found.confirmed
 
 
 # --- memberships (organization owners and admins) -------------------------

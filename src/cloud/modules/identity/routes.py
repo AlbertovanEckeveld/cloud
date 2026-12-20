@@ -1,10 +1,12 @@
 """Login, logout and the home page: HTTP only, the rules are in service.py."""
 
 import ipaddress
+from collections.abc import Mapping
 from datetime import timedelta
 from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path
 
+from markupsafe import Markup
 from starlette.datastructures import FormData
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
@@ -12,10 +14,11 @@ from starlette.responses import RedirectResponse, Response
 from starlette.routing import Route
 from starlette.templating import Jinja2Templates
 
-from cloud.core.auth import SESSION_COOKIE, current_user
+from cloud.core.auth import SESSION_COOKIE, CurrentUser, current_user
+from cloud.core.config import Secret
 from cloud.core.csrf import CSRF_FIELD, csrf_token, csrf_valid, set_csrf_cookie
 from cloud.core.db import Pool
-from cloud.modules.identity import service
+from cloud.modules.identity import service, totp
 
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 
@@ -26,6 +29,8 @@ LOGIN_FAILED = "Gebruikersnaam of wachtwoord onjuist."
 TOO_MANY_ATTEMPTS = (
     "Te veel mislukte pogingen. Probeer het over {seconds} seconden opnieuw."
 )
+MAX_CODE_INPUT = 20
+WRONG_CODE = "De code klopt niet. Probeer het opnieuw."
 COOKIE_MAX_AGE = int(timedelta(days=30).total_seconds())
 
 
@@ -100,6 +105,80 @@ async def logout(request: Request) -> Response:
     return response
 
 
+async def mfa_status(request: Request) -> Response:
+    user = current_user(request)
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    return await _mfa_status_page(request, user)
+
+
+async def mfa_setup(request: Request) -> Response:
+    user = current_user(request)
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    await _checked_form(request)
+    pool: Pool = request.state.db_pool
+    async with pool.connection() as conn:
+        try:
+            enrollment = await service.begin_totp(conn, _mfa_key(request), user.id)
+        except service.ConflictError:
+            return RedirectResponse("/account/mfa", status_code=303)
+    return _setup_page(request, enrollment)
+
+
+async def mfa_confirm(request: Request) -> Response:
+    user = current_user(request)
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    form = await _checked_form(request)
+    code = form.get("code")
+    pool: Pool = request.state.db_pool
+    async with pool.connection() as conn:
+        if isinstance(code, str) and len(code) <= MAX_CODE_INPUT:
+            try:
+                await service.confirm_totp(conn, _mfa_key(request), user.id, code)
+                return RedirectResponse("/account/mfa", status_code=303)
+            except service.InvalidInputError:
+                pass
+        pending = await service.pending_totp(conn, _mfa_key(request), user.id)
+    if pending is None:
+        return await _mfa_status_page(request, user, error=WRONG_CODE)
+    return _setup_page(request, pending, error=WRONG_CODE)
+
+
+async def _mfa_status_page(
+    request: Request, user: CurrentUser, error: str | None = None
+) -> Response:
+    pool: Pool = request.state.db_pool
+    async with pool.connection() as conn:
+        active = await service.has_totp(conn, user.id)
+    status_code = 200 if error is None else 400
+    context = {"active": active, "error": error}
+    return _page(request, "mfa.html", context, status_code=status_code)
+
+
+def _setup_page(
+    request: Request, enrollment: service.TotpEnrollment, error: str | None = None
+) -> Response:
+    secret = enrollment.secret
+    # Safe unescaped: segno draws the data as <path> shapes and never puts it
+    # in as text (test_totp checks this with a hostile input).
+    svg = totp.qr_svg(enrollment.uri)
+    qr = Markup(svg)  # noqa: S704  # nosec B704
+    context = {
+        "qr_svg": qr,
+        "secret_groups": " ".join(secret[i : i + 4] for i in range(0, len(secret), 4)),
+        "error": error,
+    }
+    status_code = 200 if error is None else 400
+    return _page(request, "mfa_setup.html", context, status_code=status_code)
+
+
+def _mfa_key(request: Request) -> Secret:
+    key: Secret = request.state.mfa_key
+    return key
+
+
 async def _checked_form(request: Request) -> FormData:
     """The form, if its CSRF token matches; small limits, no file uploads."""
     form = await request.form(max_files=0, max_fields=10, max_part_size=4096)
@@ -110,7 +189,10 @@ async def _checked_form(request: Request) -> FormData:
 
 
 def _page(
-    request: Request, template: str, context: dict[str, object], status_code: int = 200
+    request: Request,
+    template: str,
+    context: Mapping[str, object],
+    status_code: int = 200,
 ) -> Response:
     token = csrf_token(request)
     response = templates.TemplateResponse(
@@ -138,4 +220,7 @@ routes = [
     Route("/login", login_page, methods=["GET"]),
     Route("/login", login_submit, methods=["POST"]),
     Route("/logout", logout, methods=["POST"]),
+    Route("/account/mfa", mfa_status, methods=["GET"]),
+    Route("/account/mfa/setup", mfa_setup, methods=["POST"]),
+    Route("/account/mfa/confirm", mfa_confirm, methods=["POST"]),
 ]

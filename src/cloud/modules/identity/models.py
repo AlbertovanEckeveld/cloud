@@ -31,3 +31,10 @@ class Organization:
     id: uuid.UUID
     slug: str
     name: str
+
+
+@dataclass(frozen=True, slots=True)
+class TotpCredential:
+    secret_ciphertext: bytes
+    confirmed: bool
+    last_used_step: int | None

@@ -1,0 +1,77 @@
+"""A minimal browser for tests that drive the real app over ASGI."""
+
+import re
+from collections.abc import Mapping
+from http.cookies import SimpleCookie
+from urllib.parse import urlencode
+
+from starlette.applications import Starlette
+
+from asgi_support import Response, call
+
+PASSWORD = "correct horse battery staple"
+ORIGIN = b"http://testserver"
+HOST = b"testserver"
+
+
+class Client:
+    """A minimal browser: keeps cookies, sends Host and Origin like a real one."""
+
+    def __init__(self, app: Starlette, state: Mapping[str, object]) -> None:
+        self.app = app
+        self.state = dict(state)
+        self.cookies: dict[str, str] = {}
+
+    async def get(self, path: str) -> Response:
+        return await self._send("GET", path, b"", [])
+
+    async def post(
+        self,
+        path: str,
+        fields: dict[str, str],
+        extra_headers: list[tuple[bytes, bytes]] | None = None,
+    ) -> Response:
+        body = urlencode(fields).encode()
+        headers = [
+            (b"content-type", b"application/x-www-form-urlencoded"),
+            (b"content-length", str(len(body)).encode()),
+            *(extra_headers if extra_headers is not None else [(b"origin", ORIGIN)]),
+        ]
+        return await self._send("POST", path, body, headers)
+
+    async def _send(
+        self, method: str, path: str, body: bytes, headers: list[tuple[bytes, bytes]]
+    ) -> Response:
+        all_headers = [(b"host", HOST), *headers]
+        if self.cookies:
+            cookie = "; ".join(f"{k}={v}" for k, v in self.cookies.items())
+            all_headers.append((b"cookie", cookie.encode()))
+        response = await call(
+            self.app, method, path, headers=all_headers, state=self.state, body=body
+        )
+        for header in response.set_cookies:
+            for name, morsel in SimpleCookie(header).items():
+                if morsel["max-age"] == "0" or not morsel.value.strip('"'):
+                    self.cookies.pop(name, None)
+                else:
+                    self.cookies[name] = morsel.value
+        return response
+
+    async def csrf(self) -> str:
+        page = await self.get("/login")
+        found = re.search(rb'name="csrf_token" value="([^"]+)"', page.body)
+        assert found is not None
+        return found.group(1).decode()
+
+    async def login(self, username: str, password: str = PASSWORD) -> Response:
+        token = await self.csrf()
+        return await self.post(
+            "/login",
+            {"csrf_token": token, "username": username, "password": password},
+        )
+
+
+async def csrf_from(page: Response) -> str:
+    found = re.search(rb'name="csrf_token" value="([^"]+)"', page.body)
+    assert found is not None
+    return found.group(1).decode()
