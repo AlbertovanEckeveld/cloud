@@ -1,6 +1,7 @@
 """Registering an OAuth client: only redirect URIs that cannot be abused."""
 
 import re
+import uuid
 from collections.abc import Iterator
 
 import psycopg
@@ -33,6 +34,8 @@ async def register(
         redirect_uris=[GOOD] if redirect_uris is None else redirect_uris,
         scopes=SCOPES if scopes is None else scopes,
         first_party=first_party,
+        organization_id=None,
+        minimum_role=None,
     )
 
 
@@ -47,6 +50,8 @@ async def test_a_client_is_stored_as_given_with_a_random_id(db: Conn) -> None:
         redirect_uris=[GOOD, "http://127.0.0.1:8765/callback"],
         scopes=["openid", "profile"],
         first_party=True,
+        organization_id=None,
+        minimum_role=None,
     )
 
     assert re.fullmatch(r"[A-Za-z0-9_-]{32}", client.client_id)
@@ -60,10 +65,22 @@ async def test_a_client_is_stored_as_given_with_a_random_id(db: Conn) -> None:
 @pytest.mark.asyncio
 async def test_two_clients_never_share_an_id(db: Conn) -> None:
     first = await oidc_service.create_client(
-        db, name="A", redirect_uris=[GOOD], scopes=SCOPES, first_party=False
+        db,
+        name="A",
+        redirect_uris=[GOOD],
+        scopes=SCOPES,
+        first_party=False,
+        organization_id=None,
+        minimum_role=None,
     )
     second = await oidc_service.create_client(
-        db, name="A", redirect_uris=[GOOD], scopes=SCOPES, first_party=False
+        db,
+        name="A",
+        redirect_uris=[GOOD],
+        scopes=SCOPES,
+        first_party=False,
+        organization_id=None,
+        minimum_role=None,
     )
 
     assert first.client_id != second.client_id
@@ -72,7 +89,13 @@ async def test_two_clients_never_share_an_id(db: Conn) -> None:
 @pytest.mark.asyncio
 async def test_creating_a_client_is_audited(db: Conn) -> None:
     client = await oidc_service.create_client(
-        db, name="A", redirect_uris=[GOOD], scopes=SCOPES, first_party=True
+        db,
+        name="A",
+        redirect_uris=[GOOD],
+        scopes=SCOPES,
+        first_party=True,
+        organization_id=None,
+        minimum_role=None,
     )
 
     cursor = await db.execute(
@@ -209,7 +232,7 @@ def test_the_command_creates_a_client_and_prints_its_id(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     url = migrated_database.reveal()
-    answers += ["CLI test app", f"{GOOD} http://127.0.0.1:8765/cb", "", "y"]
+    answers += ["CLI test app", f"{GOOD} http://127.0.0.1:8765/cb", "", "y", "everyone"]
     try:
         assert create_client.main({"DATABASE_URL": url}) == 0
 
@@ -226,12 +249,58 @@ def test_the_command_refuses_bad_input_and_stores_nothing(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     url = migrated_database.reveal()
-    answers += ["CLI bad app", "javascript:alert(1)", "", "n"]
+    answers += ["CLI bad app", "javascript:alert(1)", "", "n", "everyone"]
 
     assert create_client.main({"DATABASE_URL": url}) == 1
 
     assert "create-client:" in capsys.readouterr().err
     assert "CLI bad app" not in stored_names(url)
+
+
+def test_the_command_binds_a_client_to_an_organization(
+    migrated_database: Secret, answers: list[str]
+) -> None:
+    url = migrated_database.reveal()
+    slug = f"cli-{uuid.uuid4().hex[:8]}"
+    with psycopg.connect(url) as conn:
+        conn.execute(
+            "INSERT INTO organizations (id, slug, name, created_at, updated_at)"
+            " VALUES (%s, %s, 'CLI org', now(), now())",
+            [uuid.uuid7(), slug],
+        )
+    answers += ["CLI org app", GOOD, "", "n", slug, "admin"]
+    try:
+        assert create_client.main({"DATABASE_URL": url}) == 0
+
+        with psycopg.connect(url) as conn:
+            row = conn.execute(
+                "SELECT o.slug, c.minimum_role FROM oauth_clients c"
+                " JOIN organizations o ON o.id = c.organization_id"
+                " WHERE c.name = 'CLI org app'"
+            ).fetchone()
+        assert row == (slug, "admin")
+    finally:
+        remove_clients(url, "CLI org app")
+        with psycopg.connect(url) as conn:
+            conn.execute("DELETE FROM organizations WHERE slug = %s", [slug])
+
+
+@pytest.mark.parametrize(
+    "access", [["", "member"], ["no-such-org", "member"], ["everyone!", "boss"]]
+)
+def test_the_command_has_no_default_for_who_may_log_in(
+    migrated_database: Secret,
+    answers: list[str],
+    capsys: pytest.CaptureFixture[str],
+    access: list[str],
+) -> None:
+    url = migrated_database.reveal()
+    answers += ["CLI open app", GOOD, "", "n", *access]
+
+    assert create_client.main({"DATABASE_URL": url}) == 1
+
+    assert "create-client:" in capsys.readouterr().err
+    assert "CLI open app" not in stored_names(url)
 
 
 def test_the_command_needs_a_database_url(

@@ -42,8 +42,24 @@ async def grant_for(
     conn: Conn, user: User, session: str, client: OAuthClient, scope: str
 ) -> Grant:
     verifier = secrets.token_urlsafe(48)
-    digest = hashlib.sha256(verifier.encode()).digest()
     nonce = secrets.token_urlsafe(16)
+    reply = await authorize_as(conn, user, session, client, scope, verifier, nonce)
+    assert isinstance(reply, OAuthReply) and reply.location is not None
+    code = parse_qs(urlsplit(reply.location).query)["code"][0]
+    return Grant(code=code, verifier=verifier, nonce=nonce)
+
+
+async def authorize_as(
+    conn: Conn,
+    user: User,
+    session: str,
+    client: OAuthClient,
+    scope: str,
+    verifier: str = "v" * 43,
+    nonce: str = "n",
+) -> oidc_service.ConsentNeeded | OAuthReply:
+    """A valid /authorize request of `user`, as first opened (no decision)."""
+    digest = hashlib.sha256(verifier.encode()).digest()
     query = {
         "response_type": "code",
         "client_id": client.client_id,
@@ -54,7 +70,7 @@ async def grant_for(
         "code_challenge": base64.urlsafe_b64encode(digest).rstrip(b"=").decode(),
         "code_challenge_method": "S256",
     }
-    reply = await oidc_service.authorize(
+    return await oidc_service.authorize(
         conn,
         OAuthRequest(
             method="GET",
@@ -68,9 +84,6 @@ async def grant_for(
         session_token=session,
         decision=None,
     )
-    assert isinstance(reply, OAuthReply) and reply.location is not None
-    code = parse_qs(urlsplit(reply.location).query)["code"][0]
-    return Grant(code=code, verifier=verifier, nonce=nonce)
 
 
 def fields(

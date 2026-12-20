@@ -10,8 +10,8 @@ from psycopg import AsyncConnection
 from admin_support import as_admin, denied_events, user_id
 from cloud.core.config import Secret
 from cloud.modules.identity import repo, service
-from cloud.modules.identity.models import OAuthClient
-from identity_support import seed_client
+from cloud.modules.identity.models import OAuthClient, Organization, Role
+from identity_support import seed_client, seed_organization
 from web_support import PASSWORD, Client, csrf_from
 
 GOOD = "https://app.example/callback"
@@ -36,6 +36,22 @@ async def app(migrated_database: Secret, name: str) -> OAuthClient:
     return client
 
 
+@pytest_asyncio.fixture
+async def family(migrated_database: Secret) -> AsyncIterator[Organization]:
+    """A committed organization; its apps go first (the database insists)."""
+    slug = f"o{uuid.uuid4().hex[:12]}"
+    async with await AsyncConnection.connect(migrated_database.reveal()) as conn:
+        organization = await seed_organization(conn, slug)
+        await conn.commit()
+    yield organization
+    async with await AsyncConnection.connect(migrated_database.reveal()) as conn:
+        await conn.execute(
+            "DELETE FROM oauth_clients WHERE organization_id = %s", [organization.id]
+        )
+        await conn.execute("DELETE FROM organizations WHERE id = %s", [organization.id])
+        await conn.commit()
+
+
 async def by_name(url: Secret, name: str) -> list[OAuthClient]:
     async with await AsyncConnection.connect(url.reveal()) as conn:
         return [c for c in await repo.list_oauth_clients(conn) if c.name == name]
@@ -54,12 +70,16 @@ def client_form(
     scopes: tuple[str, ...] = ("openid", "profile"),
     first_party: bool = False,
     password: str = PASSWORD,
+    access: str = "everyone",
+    minimum_role: str = "member",
 ) -> list[tuple[str, str]]:
     fields = [
         ("csrf_token", token),
         ("name", name),
         ("redirect_uris", uris),
         *(("scope", scope) for scope in scopes),
+        ("access", access),
+        ("minimum_role", minimum_role),
         ("admin_password", password),
     ]
     return [*fields, ("first_party", "on")] if first_party else fields
@@ -466,3 +486,117 @@ async def test_guessing_the_password_while_creating_is_throttled(
     assert response.status == 429
     assert "retry-after" in response.headers
     assert await by_name(migrated_database, name) == []
+
+
+# --- who may log in ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("access", "minimum_role"),
+    [("", "member"), ("-", "member"), ("not-a-uuid", "member"), ("ORG", "boss")],
+)
+@pytest.mark.asyncio
+async def test_who_may_log_in_must_be_chosen(
+    client: Client,
+    admin_with_mfa: str,
+    name: str,
+    family: Organization,
+    migrated_database: Secret,
+    access: str,
+    minimum_role: str,
+) -> None:
+    # No default: leaving it out must not quietly mean "everyone".
+    token = await as_admin(client, admin_with_mfa)
+    typed = str(family.id) if access == "ORG" else access
+    form = client_form(token, name, access=typed, minimum_role=minimum_role)
+    if access == "-":
+        form = [(k, v) for k, v in form if k != "access"]
+
+    response = await client.post("/admin/clients", form)
+
+    assert response.status == 400
+    assert "Kies wie mag inloggen" in response.body.decode()
+    assert await by_name(migrated_database, name) == []
+
+
+@pytest.mark.asyncio
+async def test_the_admin_creates_an_app_for_one_organization(
+    client: Client,
+    admin_with_mfa: str,
+    name: str,
+    family: Organization,
+    migrated_database: Secret,
+) -> None:
+    token = await as_admin(client, admin_with_mfa)
+
+    response = await client.post(
+        "/admin/clients",
+        client_form(token, name, access=str(family.id), minimum_role="admin"),
+    )
+
+    assert response.status == 303
+    [created] = await by_name(migrated_database, name)
+    assert (created.organization_id, created.minimum_role) == (family.id, Role.ADMIN)
+    page = (await client.get(f"/admin/clients/{created.id}")).body.decode()
+    assert f"leden van {family.name}, vanaf de rol beheerder" in page
+
+
+@pytest.mark.asyncio
+async def test_the_list_is_grouped_by_organization(
+    client: Client,
+    admin_with_mfa: str,
+    name: str,
+    family: Organization,
+    migrated_database: Secret,
+) -> None:
+    async with await AsyncConnection.connect(migrated_database.reveal()) as conn:
+        await seed_client(conn, name=name, organization=family)
+        await conn.commit()
+    await client.login(admin_with_mfa)
+
+    page = (await client.get("/admin/clients")).body.decode()
+
+    heading = page.index(f"<h2>{family.name}</h2>")
+    assert page.index(name, heading) < page.index("<h2>Nieuwe app</h2>")
+
+
+@pytest.mark.asyncio
+async def test_the_admin_opens_an_organization_app_to_everyone(
+    client: Client,
+    admin_with_mfa: str,
+    name: str,
+    family: Organization,
+    migrated_database: Secret,
+) -> None:
+    async with await AsyncConnection.connect(migrated_database.reveal()) as conn:
+        app = await seed_client(conn, name=name, organization=family)
+        await conn.commit()
+    token = await as_admin(client, admin_with_mfa)
+
+    response = await client.post(f"/admin/clients/{app.id}", client_form(token, name))
+
+    assert response.status == 303
+    changed = await stored(migrated_database, app)
+    assert changed is not None
+    assert (changed.organization_id, changed.minimum_role) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_a_page_with_a_bound_app_shows_the_choice_made(
+    client: Client,
+    admin_with_mfa: str,
+    name: str,
+    family: Organization,
+    migrated_database: Secret,
+) -> None:
+    async with await AsyncConnection.connect(migrated_database.reveal()) as conn:
+        app = await seed_client(
+            conn, name=name, organization=family, minimum_role=Role.OWNER
+        )
+        await conn.commit()
+    await client.login(admin_with_mfa)
+
+    page = (await client.get(f"/admin/clients/{app.id}")).body.decode()
+
+    assert f'<option value="{family.id}" selected>' in page
+    assert '<option value="owner" selected>' in page
