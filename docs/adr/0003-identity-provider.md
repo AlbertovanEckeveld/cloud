@@ -119,3 +119,23 @@ we met de OpenID-conformance-suite.
   clients met een secret komen met het clientbeheer (G4).
 - **Geen CORS.** `/token` is voor apps zelf; een browser-app op een ander
   domein wordt door de origin-check geweigerd.
+
+## Aanvulling (2026-12-20): userinfo, discovery en clients (G2b-2)
+
+- **`/userinfo`** (GET en POST) leest het access-token alleen uit de
+  `Authorization`-header. RFC 6750 staat het ook in de query of het formulier
+  toe; URL's komen in logs en browsergeschiedenis, dus dat doen we niet. Elke
+  weigering is dezelfde 401 met een `WWW-Authenticate`-challenge.
+- **Discovery** publiceert alleen wat werkt. `request_uri_parameter_supported`
+  staat expliciet op `false`, omdat de spec anders `true` aanneemt.
+- **`make create-client`** registreert alleen publieke clients (PKCE, geen
+  secret), tot het clientbeheer (G4). Redirect-URI's:
+  - `https` met een gewone hostnaam of IP, of `http` op `127.0.0.1` of `[::1]`
+    (RFC 8252 7.3; `localhost` niet, 8.3)
+  - geen fragment, geen user-info, geen backslash, geen hoofdletters in host
+    of scheme, geen eigen schemes (`com.example.app:`); voor mobiele apps
+    (fase 3) komt dat terug
+  - streng met opzet: wat een browser anders kan lezen dan wij, weigeren we
+- **Bekende beperking:** de redirect-URI wordt exact vergeleken, ook de poort.
+  RFC 8252 7.3 vraagt voor loopback om elke poort toe te staan; een desktop-app
+  moet daarom voorlopig een vaste poort gebruiken.

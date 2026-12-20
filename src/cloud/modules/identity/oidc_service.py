@@ -6,21 +6,30 @@ and tokens are stored only as hashes.
 """
 
 import hashlib
+import ipaddress
 import re
+import secrets
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
+from urllib.parse import urlsplit
 
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 
 from cloud.core.audit import AuditEvent, Outcome, record
 from cloud.modules.identity import repo
-from cloud.modules.identity.models import AuthorizationCode, OAuthClient, Status
+from cloud.modules.identity.models import (
+    AuthorizationCode,
+    ClientType,
+    OAuthClient,
+    Status,
+)
 from cloud.modules.identity.oauth_server import (
     ACCESS_TOKEN_LIFETIME,
     MAX_NONCE_LENGTH,
+    SCOPES_SUPPORTED,
     Context,
     IdTokenSigner,
     OAuthReply,
@@ -29,7 +38,7 @@ from cloud.modules.identity.oauth_server import (
     issue_token,
     user_claims,
 )
-from cloud.modules.identity.service import NotAllowedError
+from cloud.modules.identity.service import InvalidInputError, NotAllowedError
 from cloud.modules.identity.signing_keys import SigningKeys
 
 type Conn = AsyncConnection[TupleRow]
@@ -40,6 +49,16 @@ CLIENT_ID = re.compile(r"[A-Za-z0-9_-]{16,64}")
 MAX_SESSION_TOKEN = 100
 MAX_CODE_LENGTH = 100  # ours are 48 characters
 MAX_ACCESS_TOKEN_LENGTH = 100  # ours are 43 characters
+MAX_CLIENT_NAME = 100
+MAX_REDIRECT_URIS = 10
+MAX_REDIRECT_URI_LENGTH = 2000  # as the database allows
+# Lowercase DNS labels only: the redirect URI is compared exactly, and
+# look-alike or percent-encoded hosts have no place in a registration.
+HOSTNAME = re.compile(
+    r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*"
+)
+# RFC 8252 7.3 and 8.3: native apps on the loopback IP, never "localhost".
+LOOPBACK = frozenset({"127.0.0.1", "::1"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,6 +178,108 @@ async def userinfo(conn: Conn, access_token: str) -> dict[str, object] | None:
     if user is None or user.status is not Status.ACTIVE:
         return None
     return user_claims(user, found.scope)
+
+
+async def create_client(
+    conn: Conn,
+    *,
+    name: str,
+    redirect_uris: Sequence[str],
+    scopes: Sequence[str],
+    first_party: bool,
+) -> OAuthClient:
+    """Register a public client (PKCE, no secret); only from the server's CLI.
+
+    Confidential clients and an admin page follow with client management (G4).
+    """
+    client = OAuthClient(
+        id=uuid.uuid7(),
+        client_id=secrets.token_urlsafe(24),
+        name=_check_client_name(name),
+        client_type=ClientType.PUBLIC,
+        redirect_uris=_check_redirect_uris(redirect_uris),
+        scopes=_check_scopes(scopes),
+        first_party=first_party,
+    )
+    await repo.insert_oauth_client(conn, client)
+    await record(
+        conn,
+        AuditEvent(
+            action="identity.oauth_client_created",
+            outcome=Outcome.SUCCESS,
+            target_type="oauth_client",
+            target_id=client.client_id,
+            details={"first_party": first_party, "redirect_uris": len(redirect_uris)},
+        ),
+    )
+    return client
+
+
+def _check_client_name(name: str) -> str:
+    # Shown on the consent page: one plain line.
+    if not name.strip() or len(name) > MAX_CLIENT_NAME or not name.isprintable():
+        raise InvalidInputError("the name must be 1 to 100 printable characters")
+    return name
+
+
+def _check_scopes(scopes: Sequence[str]) -> frozenset[str]:
+    if len(set(scopes)) != len(scopes) or not set(scopes) <= set(SCOPES_SUPPORTED):
+        raise InvalidInputError(f"scopes must be distinct, out of {SCOPES_SUPPORTED}")
+    if "openid" not in scopes:
+        raise InvalidInputError("scopes must include openid")
+    return frozenset(scopes)
+
+
+def _check_redirect_uris(uris: Sequence[str]) -> tuple[str, ...]:
+    if not 1 <= len(uris) <= MAX_REDIRECT_URIS or len(set(uris)) != len(uris):
+        raise InvalidInputError("give 1 to 10 distinct redirect URIs")
+    for uri in uris:
+        if not _redirect_uri_allowed(uri):
+            raise InvalidInputError(
+                f"redirect URI not allowed: {uri!r} (https, or http on"
+                " 127.0.0.1 or [::1]; no fragment, no user info)"
+            )
+    return tuple(uris)
+
+
+def _redirect_uri_allowed(uri: str) -> bool:
+    """https anywhere, or http on the loopback IP (RFC 6749 3.1.2, RFC 8252).
+
+    Strict on purpose: the URI is where codes go, so anything a browser
+    might read differently than we do (backslashes, odd hosts, user info,
+    uppercase) is refused rather than interpreted.
+    """
+    if (
+        not 0 < len(uri) <= MAX_REDIRECT_URI_LENGTH
+        or not uri.isascii()
+        or any(c.isspace() or not c.isprintable() for c in uri)
+        or "\\" in uri
+        or "#" in uri
+    ):
+        return False
+    parts = urlsplit(uri)
+    try:
+        _ = parts.port  # raises on a port that is not a number in range
+    except ValueError:
+        return False
+    host = parts.hostname or ""
+    if (
+        not uri.startswith(f"{parts.scheme}://")
+        or parts.username is not None
+        or parts.netloc != parts.netloc.lower()
+    ):
+        return False
+    if parts.scheme == "http":
+        return host in LOOPBACK
+    return parts.scheme == "https" and (_is_ip(host) or bool(HOSTNAME.fullmatch(host)))
+
+
+def _is_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
 
 
 async def _client(conn: Conn, client_id: str) -> OAuthClient | None:

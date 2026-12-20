@@ -1,4 +1,4 @@
-.PHONY: install dev migrate create-admin reset-mfa signing-key test lint typecheck security audit check
+.PHONY: install dev migrate create-admin create-client reset-mfa signing-key test lint typecheck security audit check
 
 install:  ## venv exactly as in uv.lock, plus the git hooks
 	uv sync --locked
@@ -13,6 +13,9 @@ migrate:  ## applies migrations/*.sql to DATABASE_URL from .env
 
 create-admin:  ## first platform admin on a fresh install; prompts for input
 	PYTHONPATH=src uv run --env-file .env python -m cloud.modules.identity.bootstrap
+
+create-client:  ## register a public OIDC client (PKCE); prompts for input
+	PYTHONPATH=src uv run --env-file .env python -m cloud.modules.identity.create_client
 
 reset-mfa:  ## remove a user's two-step verification (lost phone); prompts for input
 	PYTHONPATH=src uv run --env-file .env python -m cloud.modules.identity.reset_mfa
