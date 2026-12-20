@@ -1,12 +1,19 @@
 import os
 from collections.abc import AsyncIterator
+from pathlib import Path
 
+import psycopg
 import pytest
 import pytest_asyncio
+from psycopg import AsyncConnection
+from psycopg.rows import TupleRow
 
 from cloud.core.config import Secret
 from cloud.core.db import Pool, create_pool, open_pool
+from cloud.core.migrations import main as run_migrations
 from db_support import UnsafeTestDatabaseError, load_test_database_url
+
+MIGRATIONS_DIR = Path(__file__).parent.parent / "migrations"
 
 
 @pytest.fixture(scope="session")
@@ -27,3 +34,29 @@ async def db_pool(test_database_url: Secret) -> AsyncIterator[Pool]:
         yield pool
     finally:
         await pool.close()
+
+
+@pytest.fixture(scope="session")
+def migrated_database(test_database_url: Secret) -> Secret:
+    """The test database, emptied and rebuilt from migrations/ once per run.
+
+    Rebuilding from scratch also tests the real migrations themselves.
+    """
+    url = test_database_url.reveal()
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute("DROP SCHEMA public CASCADE")
+        conn.execute("CREATE SCHEMA public")
+    if run_migrations(MIGRATIONS_DIR, {"DATABASE_URL": url}) != 0:
+        pytest.fail("migrations failed on the test database (see output above)")
+    return test_database_url
+
+
+@pytest_asyncio.fixture
+async def db(migrated_database: Secret) -> AsyncIterator[AsyncConnection[TupleRow]]:
+    """A connection whose changes are rolled back after the test."""
+    url = migrated_database.reveal()
+    async with await AsyncConnection.connect(url) as conn:
+        try:
+            yield conn
+        finally:
+            await conn.rollback()

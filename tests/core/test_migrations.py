@@ -249,14 +249,26 @@ def test_main_reports_invalid_config(tmp_path: Path) -> None:
 def test_main_applies_migrations_and_reports_them(
     test_database_url: Secret, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    # main opens its own connection, so the schema is chosen via libpq's
+    # `options` in the URL; public belongs to the session's migrated database.
+    name = f"migrations_test_{uuid.uuid4().hex}"
+    url = test_database_url.reveal()
+    separator = "&" if "?" in url else "?"
+    env = {"DATABASE_URL": f"{url}{separator}options=-csearch_path%3D{name}"}
     write(tmp_path, "001_create.sql", "CREATE TABLE main_probe (x int);")
-    env = {"DATABASE_URL": test_database_url.reveal()}
-    try:
-        assert main(tmp_path, env) == 0
-        assert main(tmp_path, env) == 0
-    finally:
-        with psycopg.connect(test_database_url.reveal(), autocommit=True) as plain:
-            plain.execute("DROP TABLE IF EXISTS main_probe, schema_migrations")
+    with psycopg.connect(url, autocommit=True) as admin:
+        admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(name)))
+        try:
+            assert main(tmp_path, env) == 0
+            assert main(tmp_path, env) == 0
+            cursor = admin.execute(
+                "SELECT count(*) FROM pg_tables WHERE schemaname = %s", [name]
+            )
+            assert cursor.fetchone() == (2,)  # main_probe and schema_migrations
+        finally:
+            admin.execute(
+                sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(name))
+            )
 
     output = capsys.readouterr().out
     assert output.count("applied 001_create") == 1

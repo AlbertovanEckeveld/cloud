@@ -95,6 +95,27 @@ Per module (de details volgen bij de bouw van die module):
 | Productiviteit | Ja | Kleine records; een conflict wordt aan de gebruiker getoond. |
 | Surveillance | Nee | Live beelden hebben offline geen zin; via het lokale netwerk werkt het wel (eis 1). |
 
+### Aanvulling bij de implementatie: commitvolgorde
+
+*Toegevoegd bij bouwstap 2 (migratie `001`).*
+
+Een revisie uit een sequence wordt uitgedeeld bij het schrijven, niet bij het
+committen. Krijgt transactie A revisie 10 en B revisie 11, en commit B eerst,
+dan kan een client die tot 11 heeft gesynchroniseerd revisie 10 nooit meer
+zien.
+
+**Besluit:** de trigger `set_sync_columns` neemt een transaction-level
+advisory lock (`pg_advisory_xact_lock`) voordat hij een revisie uitdeelt.
+Schrijvende transacties op gesynchroniseerde tabellen committen daardoor na
+elkaar, en de commitvolgorde is gelijk aan de revisievolgorde.
+
+- **Prijs:** schrijfacties op gesynchroniseerde tabellen wachten op elkaar.
+  Voor ~20 gebruikers met korte transacties is dat verwaarloosbaar; houd
+  transacties die gesynchroniseerde tabellen raken daarom kort.
+- **Alternatief, als dit ooit te traag wordt:** synchroniseren op
+  transactie-id's (`pg_current_xact_id()` en `pg_snapshot_xmin`). Dat is correct
+  zonder te wachten, maar lastiger te begrijpen.
+
 ## Security-risico's (STRIDE) en hoe ze worden afgedekt
 
 - **Information disclosure:** offline kopieën staan op apparaten, en een
