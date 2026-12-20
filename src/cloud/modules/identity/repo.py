@@ -8,6 +8,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 
 from cloud.modules.identity.models import (
+    AccessToken,
     AuthorizationCode,
     ClientType,
     Member,
@@ -726,6 +727,18 @@ async def insert_access_token(
             lifetime,
         ],
     )
+
+
+async def get_access_token(conn: Conn, token_hash: bytes) -> AccessToken | None:
+    cursor = await conn.execute(
+        "SELECT client_id, user_id, scope FROM access_tokens"
+        " WHERE token_hash = %s AND expires_at > now()",
+        [token_hash],
+    )
+    row = await cursor.fetchone()
+    if row is None:
+        return None
+    return AccessToken(client_id=row[0], user_id=row[1], scope=row[2])
 
 
 async def purge_access_tokens(conn: Conn) -> None:

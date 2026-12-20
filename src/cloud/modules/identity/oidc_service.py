@@ -17,7 +17,7 @@ from psycopg.rows import TupleRow
 
 from cloud.core.audit import AuditEvent, Outcome, record
 from cloud.modules.identity import repo
-from cloud.modules.identity.models import AuthorizationCode, OAuthClient
+from cloud.modules.identity.models import AuthorizationCode, OAuthClient, Status
 from cloud.modules.identity.oauth_server import (
     ACCESS_TOKEN_LIFETIME,
     MAX_NONCE_LENGTH,
@@ -27,6 +27,7 @@ from cloud.modules.identity.oauth_server import (
     OAuthRequest,
     check_authorization,
     issue_token,
+    user_claims,
 )
 from cloud.modules.identity.service import NotAllowedError
 from cloud.modules.identity.signing_keys import SigningKeys
@@ -38,6 +39,7 @@ CODE_LIFETIME = timedelta(seconds=60)
 CLIENT_ID = re.compile(r"[A-Za-z0-9_-]{16,64}")
 MAX_SESSION_TOKEN = 100
 MAX_CODE_LENGTH = 100  # ours are 48 characters
+MAX_ACCESS_TOKEN_LENGTH = 100  # ours are 43 characters
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +142,23 @@ async def token(
     if client is not None and code is not None:
         await _audit_exchange(conn, client, code, reply)
     return reply
+
+
+async def userinfo(conn: Conn, access_token: str) -> dict[str, object] | None:
+    """The claims for a live access token of an active user; None otherwise.
+
+    One answer for every refusal, so a caller learns nothing about why.
+    """
+    if not 0 < len(access_token) <= MAX_ACCESS_TOKEN_LENGTH:
+        return None
+    found = await repo.get_access_token(conn, _digest(access_token))
+    # Only OpenID Connect tokens are issued; checked anyway.
+    if found is None or "openid" not in found.scope.split():
+        return None
+    user = await repo.get_user(conn, found.user_id)
+    if user is None or user.status is not Status.ACTIVE:
+        return None
+    return user_claims(user, found.scope)
 
 
 async def _client(conn: Conn, client_id: str) -> OAuthClient | None:

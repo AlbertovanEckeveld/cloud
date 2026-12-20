@@ -1,5 +1,7 @@
 """OpenID Connect endpoints: HTTP only, the rules are in oidc_service.py."""
 
+import re
+
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
@@ -8,12 +10,17 @@ from starlette.routing import Route
 from cloud.core.auth import SESSION_COOKIE, CurrentUser, current_user
 from cloud.core.db import Pool
 from cloud.modules.identity import oidc_service
-from cloud.modules.identity.oauth_server import OAuthReply, OAuthRequest
+from cloud.modules.identity.oauth_server import (
+    OAuthReply,
+    OAuthRequest,
+    discovery_document,
+)
 from cloud.modules.identity.signing_keys import SigningKeys
 from cloud.modules.identity.web import checked_form, page, remember_return_path
 
 # Short: clients refetch on an unknown kid, and a rotation should show soon.
 JWKS_MAX_AGE = 300
+METADATA_MAX_AGE = 300
 # The query of /authorize; longer is not a real request.
 MAX_QUERY_LENGTH = 4096
 SCOPE_TEXT = {
@@ -25,12 +32,21 @@ DECISIONS = {"allow": True, "deny": False}
 FORM_URLENCODED = "application/x-www-form-urlencoded"
 # RFC 6749 5.1: a response with tokens must never be cached.
 NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+# RFC 6750 2.1: the scheme is case-insensitive; the token is a b64token.
+BEARER_HEADER = re.compile(r"[Bb][Ee][Aa][Rr][Ee][Rr] ([A-Za-z0-9._~+/-]{1,100}=*)")
 
 
 async def jwks(request: Request) -> Response:
     keys: SigningKeys = request.state.signing_keys
     response = JSONResponse(keys.jwks(), media_type="application/jwk-set+json")
     response.headers["Cache-Control"] = f"public, max-age={JWKS_MAX_AGE}"
+    return response
+
+
+async def openid_configuration(request: Request) -> Response:
+    origin: str = request.state.public_origin
+    response = JSONResponse(discovery_document(origin))
+    response.headers["Cache-Control"] = f"public, max-age={METADATA_MAX_AGE}"
     return response
 
 
@@ -118,6 +134,34 @@ async def token(request: Request) -> Response:
     return _token_reply(reply)
 
 
+async def userinfo(request: Request) -> Response:
+    """For the app, with its access token, only in the Authorization header.
+
+    RFC 6750 also allows the token in the query or the form; URLs end up
+    in logs and browser history, so we never look there.
+    """
+    header = request.headers.get("authorization")
+    if header is None:
+        return _bearer_refused(None)
+    found = BEARER_HEADER.fullmatch(header)
+    if found is None:
+        return _bearer_refused("invalid_token")
+    pool: Pool = request.state.db_pool
+    async with pool.connection() as conn:
+        claims = await oidc_service.userinfo(conn, found.group(1))
+    if claims is None:
+        return _bearer_refused("invalid_token")
+    return JSONResponse(claims, headers=NO_STORE)
+
+
+def _bearer_refused(error: str | None) -> Response:
+    # RFC 6750 3: without a token only the scheme; with a bad one, why.
+    challenge = "Bearer" if error is None else f'Bearer error="{error}"'
+    return Response(
+        status_code=401, headers={**NO_STORE, "WWW-Authenticate": challenge}
+    )
+
+
 def _token_reply(reply: OAuthReply) -> Response:
     return JSONResponse(reply.body, status_code=reply.status, headers=NO_STORE)
 
@@ -139,8 +183,10 @@ def _error_page(request: Request, status_code: int) -> Response:
 
 
 routes = [
+    Route("/.well-known/openid-configuration", openid_configuration, methods=["GET"]),
     Route("/jwks.json", jwks, methods=["GET"]),
     Route("/authorize", authorize, methods=["GET"]),
     Route("/authorize", authorize_decision, methods=["POST"]),
     Route("/token", token, methods=["POST"]),
+    Route("/userinfo", userinfo, methods=["GET", "POST"]),
 ]

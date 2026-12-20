@@ -121,6 +121,15 @@ class AuthorizationCode:
 
 
 @dataclass(frozen=True, slots=True)
+class AccessToken:
+    """A live access token, found by its hash: who it is for, and what for."""
+
+    client_id: uuid.UUID
+    user_id: uuid.UUID
+    scope: str
+
+
+@dataclass(frozen=True, slots=True)
 class NewAccessToken:
     """What /token hands out; the token itself is only its hash in the DB."""
 
