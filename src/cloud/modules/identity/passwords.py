@@ -72,6 +72,14 @@ async def verify_against_dummy(password: str) -> bool:
     return False
 
 
+async def prewarm() -> None:
+    """Compute the dummy hash at startup, not during the first unknown login.
+
+    Otherwise that first login would take twice as long and stand out.
+    """
+    await asyncio.to_thread(_dummy_hash)
+
+
 def needs_rehash(stored_hash: str) -> bool:
     return _hasher.check_needs_rehash(stored_hash)
 

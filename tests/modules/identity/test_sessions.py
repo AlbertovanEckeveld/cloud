@@ -18,6 +18,9 @@ IP = ipaddress.ip_address("192.0.2.10")
 
 @pytest_asyncio.fixture
 async def alice(db: Conn) -> User:
+    # The route tests commit real sessions; these tests count the table, so
+    # start from an empty one (rolled back with the rest of the test).
+    await db.execute("DELETE FROM sessions")
     admin = await seed_user(db, "root", platform_admin=True)
     user = await seed_user(db, "alice")
     await service.set_password(db, admin.id, user.id, PASSWORD)
