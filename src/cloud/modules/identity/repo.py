@@ -9,6 +9,7 @@ from psycopg.rows import TupleRow
 
 from cloud.modules.identity.models import (
     Organization,
+    Passkey,
     Role,
     Status,
     TotpCredential,
@@ -400,3 +401,62 @@ async def delete_mfa(conn: Conn, user_id: uuid.UUID) -> None:
         "DELETE FROM login_challenges WHERE user_id = %s",
     ):
         await conn.execute(statement, [user_id])
+
+
+async def list_passkeys(conn: Conn, user_id: uuid.UUID) -> list[Passkey]:
+    cursor = await conn.execute(
+        "SELECT id, name, created_at, last_used_at FROM passkeys"
+        " WHERE user_id = %s ORDER BY created_at",
+        [user_id],
+    )
+    return [
+        Passkey(id=row[0], name=row[1], created_at=row[2], last_used_at=row[3])
+        for row in await cursor.fetchall()
+    ]
+
+
+async def list_passkey_credential_ids(conn: Conn, user_id: uuid.UUID) -> list[bytes]:
+    cursor = await conn.execute(
+        "SELECT credential_id FROM passkeys WHERE user_id = %s ORDER BY created_at",
+        [user_id],
+    )
+    return [row[0] for row in await cursor.fetchall()]
+
+
+async def insert_passkey(
+    conn: Conn,
+    user_id: uuid.UUID,
+    name: str,
+    credential_id: bytes,
+    public_key: bytes,
+    sign_count: int,
+) -> None:
+    await conn.execute(
+        "INSERT INTO passkeys (id, user_id, credential_id, public_key, sign_count,"
+        " name, created_at, updated_at) VALUES (%s, %s, %s, %s, %s, %s, now(), now())",
+        [uuid.uuid7(), user_id, credential_id, public_key, sign_count, name],
+    )
+
+
+async def set_registration_challenge(
+    conn: Conn, user_id: uuid.UUID, challenge: bytes, lifetime: timedelta
+) -> None:
+    await conn.execute(
+        "INSERT INTO passkey_registration_challenges (id, user_id, challenge,"
+        " expires_at, created_at, updated_at)"
+        " VALUES (%s, %s, %s, now() + %s, now(), now())"
+        " ON CONFLICT (user_id) DO UPDATE SET challenge = EXCLUDED.challenge,"
+        " expires_at = EXCLUDED.expires_at",
+        [uuid.uuid7(), user_id, challenge, lifetime],
+    )
+
+
+async def take_registration_challenge(conn: Conn, user_id: uuid.UUID) -> bytes | None:
+    """Remove the user's challenge; return it only if it has not expired."""
+    cursor = await conn.execute(
+        "DELETE FROM passkey_registration_challenges WHERE user_id = %s"
+        " RETURNING challenge, expires_at > now()",
+        [user_id],
+    )
+    row = await cursor.fetchone()
+    return row[0] if row is not None and row[1] else None

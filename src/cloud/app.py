@@ -33,6 +33,7 @@ class AppState(TypedDict):
 
     db_pool: Pool
     mfa_key: Secret
+    public_origin: str
 
 
 async def healthz(request: Request) -> PlainTextResponse:
@@ -68,7 +69,11 @@ def create_app(config: Config) -> Starlette:
         try:
             await open_pool(pool)
             await passwords.prewarm()
-            yield {"db_pool": pool, "mfa_key": config.mfa_key}
+            yield {
+                "db_pool": pool,
+                "mfa_key": config.mfa_key,
+                "public_origin": config.public_origin,
+            }
         finally:
             await pool.close()
 

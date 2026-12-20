@@ -11,6 +11,7 @@ import math
 import re
 import secrets
 import time
+import unicodedata
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -24,8 +25,8 @@ from psycopg.rows import TupleRow
 
 from cloud.core.audit import AuditEvent, Outcome, record
 from cloud.core.config import Secret
-from cloud.modules.identity import passwords, recovery, repo, totp
-from cloud.modules.identity.models import Organization, Role, Status, User
+from cloud.modules.identity import passkeys, passwords, recovery, repo, totp
+from cloud.modules.identity.models import Organization, Passkey, Role, Status, User
 
 type Conn = AsyncConnection[TupleRow]
 
@@ -46,6 +47,7 @@ MAX_USER_AGENT_LENGTH = 200
 # Time to type the code from the app; after that, start again with the
 # password.
 CHALLENGE_LIFETIME = timedelta(minutes=5)
+MAX_PASSKEY_NAME = 50
 
 # Login throttling. Within the window, this many failures are free; after
 # that each further attempt must wait twice as long as the one before
@@ -64,6 +66,7 @@ UNIQUE_FIELDS = {
     "users_email_key": "email",
     "organizations_slug_key": "slug",
     "organization_memberships_organization_id_user_id_key": "member",
+    "passkeys_credential_id_key": "passkey",
 }
 
 
@@ -388,6 +391,11 @@ async def _start_session(
     return LoginResult(user=user, token=token)
 
 
+async def _password_matches(conn: Conn, user_id: uuid.UUID, password: str) -> bool:
+    stored = await repo.get_password_hash(conn, user_id)
+    return stored is not None and await passwords.verify_password(stored, password)
+
+
 async def _record_failure(
     conn: Conn, digest: bytes, ip: IPv4Address | IPv6Address | None
 ) -> None:
@@ -537,8 +545,7 @@ async def regenerate_recovery_codes(
         raise InvalidInputError("turn on two-step verification first")
     digest = _username_digest(user.username)
     await _check_throttle(conn, digest, ip)
-    stored = await repo.get_password_hash(conn, user_id)
-    if stored is None or not await passwords.verify_password(stored, password):
+    if not await _password_matches(conn, user_id, password):
         await _record_failure(conn, digest, ip)
         return None
     return await _issue_recovery_codes(conn, user_id)
@@ -567,10 +574,7 @@ async def disable_totp(
         raise InvalidInputError("two-step verification is not turned on")
     digest = _username_digest(user.username)
     await _check_throttle(conn, digest, ip)
-    stored = await repo.get_password_hash(conn, user_id)
-    password_ok = stored is not None and await passwords.verify_password(
-        stored, password
-    )
+    password_ok = await _password_matches(conn, user_id, password)
     # The code is only checked (and used up) once the password is right.
     method = (
         await _second_factor(conn, key, user_id, found.secret_ciphertext, code)
@@ -638,6 +642,90 @@ async def pending_totp(
 async def has_totp(conn: Conn, user_id: uuid.UUID) -> bool:
     found = await repo.get_totp(conn, user_id)
     return found is not None and found.confirmed
+
+
+# --- passkeys (only for the user themselves) --------------------------------
+
+
+async def begin_passkey(
+    conn: Conn,
+    rp: passkeys.RelyingParty,
+    user_id: uuid.UUID,
+    password: str,
+    *,
+    ip: IPv4Address | IPv6Address | None,
+) -> str | None:
+    """Options (JSON) for adding a passkey; None if the password is wrong.
+
+    The password is asked again, so a stolen session alone cannot add a
+    passkey of its own. None rather than an error, so the failure is
+    committed and counts for throttling.
+    """
+    user = await repo.get_user(conn, user_id)
+    if user is None:
+        raise NotAllowedError("not allowed")
+    digest = _username_digest(user.username)
+    await _check_throttle(conn, digest, ip)
+    if not await _password_matches(conn, user_id, password):
+        await _record_failure(conn, digest, ip)
+        return None
+    challenge = passkeys.new_challenge()
+    await repo.set_registration_challenge(conn, user_id, challenge, CHALLENGE_LIFETIME)
+    return passkeys.registration_options(
+        rp,
+        user_id=user.id,
+        username=user.username,
+        display_name=user.display_name,
+        challenge=challenge,
+        exclude=await repo.list_passkey_credential_ids(conn, user_id),
+    )
+
+
+async def finish_passkey(
+    conn: Conn,
+    rp: passkeys.RelyingParty,
+    user_id: uuid.UUID,
+    name: str,
+    response: str,
+) -> None:
+    """Store the passkey the device made for the options of begin_passkey.
+
+    The challenge is used up here; after a failed attempt the caller's
+    rollback restores it, so a retry needs no new password.
+    """
+    clean_name = _check_passkey_name(name)
+    challenge = await repo.take_registration_challenge(conn, user_id)
+    if challenge is None:
+        raise InvalidInputError("start adding the passkey again")
+    try:
+        verified = passkeys.verify_registration(rp, response, challenge)
+    except passkeys.InvalidPasskeyError:
+        raise InvalidInputError("the passkey could not be verified") from None
+    async with _conflicts_as_errors(conn):
+        await repo.insert_passkey(
+            conn,
+            user_id,
+            clean_name,
+            verified.credential_id,
+            verified.public_key,
+            verified.sign_count,
+        )
+    await _audit(conn, "identity.passkey_added", user_id, "user", user_id)
+
+
+async def list_passkeys(conn: Conn, user_id: uuid.UUID) -> list[Passkey]:
+    return await repo.list_passkeys(conn, user_id)
+
+
+def _check_passkey_name(name: str) -> str:
+    clean = name.strip()
+    if not 1 <= len(clean) <= MAX_PASSKEY_NAME or any(
+        unicodedata.category(c).startswith("C") for c in clean
+    ):
+        raise InvalidInputError(
+            f"name the passkey with 1-{MAX_PASSKEY_NAME} characters"
+        )
+    return clean
 
 
 # --- memberships (organization owners and admins) -------------------------

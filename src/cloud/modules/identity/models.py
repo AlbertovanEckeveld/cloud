@@ -2,6 +2,7 @@
 
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 
 
@@ -38,3 +39,11 @@ class TotpCredential:
     secret_ciphertext: bytes
     confirmed: bool
     last_used_step: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class Passkey:
+    id: uuid.UUID
+    name: str
+    created_at: datetime
+    last_used_at: datetime | None

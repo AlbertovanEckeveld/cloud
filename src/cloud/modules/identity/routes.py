@@ -10,15 +10,16 @@ from markupsafe import Markup
 from starlette.datastructures import FormData
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import RedirectResponse, Response
-from starlette.routing import Route
+from starlette.responses import JSONResponse, RedirectResponse, Response
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
 from starlette.templating import Jinja2Templates
 
 from cloud.core.auth import SESSION_COOKIE, CurrentUser, current_user
 from cloud.core.config import Secret
 from cloud.core.csrf import CSRF_FIELD, csrf_token, csrf_valid, set_csrf_cookie
 from cloud.core.db import Pool
-from cloud.modules.identity import service, totp
+from cloud.modules.identity import passkeys, service, totp
 
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 
@@ -32,6 +33,9 @@ TOO_MANY_ATTEMPTS = (
 MAX_CODE_INPUT = 20
 WRONG_CODE = "De code klopt niet. Probeer het opnieuw."
 REAUTH_FAILED = "Het wachtwoord klopt niet."
+PASSKEY_FAILED = "De passkey kon niet worden gecontroleerd. Probeer het opnieuw."
+PASSKEY_EXISTS = "Deze passkey is al toegevoegd."
+LOG_IN_AGAIN = "Log opnieuw in."
 DISABLE_FAILED = "Het wachtwoord of de code klopt niet."
 LOGIN_EXPIRED = "Inloggen is verlopen. Log opnieuw in."
 # __Host-: Secure, Path=/ and no Domain enforced by the browser, like the
@@ -273,6 +277,64 @@ async def mfa_disable(request: Request) -> Response:
     return RedirectResponse("/account/mfa", status_code=303)
 
 
+async def passkey_options(request: Request) -> Response:
+    user = current_user(request)
+    if user is None:
+        return _json({"error": LOG_IN_AGAIN}, status_code=401)
+    form = await _checked_form(request)
+    password = form.get("password")
+    if not isinstance(password, str) or len(password) > MAX_PASSWORD_INPUT:
+        return _json({"error": REAUTH_FAILED}, status_code=400)
+    pool: Pool = request.state.db_pool
+    try:
+        async with pool.connection() as conn:
+            options = await service.begin_passkey(
+                conn, _relying_party(request), user.id, password, ip=_client_ip(request)
+            )
+    except service.TooManyAttemptsError as error:
+        message = TOO_MANY_ATTEMPTS.format(seconds=error.retry_after)
+        response = _json({"error": message}, status_code=429)
+        response.headers["Retry-After"] = str(error.retry_after)
+        return response
+    if options is None:
+        return _json({"error": REAUTH_FAILED}, status_code=400)
+    response = Response(options, media_type="application/json")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+async def passkey_add(request: Request) -> Response:
+    user = current_user(request)
+    if user is None:
+        return _json({"error": LOG_IN_AGAIN}, status_code=401)
+    form = await _checked_form(request, max_part_size=passkeys.MAX_RESPONSE_LENGTH + 1)
+    name, answer = form.get("name"), form.get("response")
+    if not isinstance(name, str) or not isinstance(answer, str):
+        return _json({"error": PASSKEY_FAILED}, status_code=400)
+    pool: Pool = request.state.db_pool
+    try:
+        async with pool.connection() as conn:
+            await service.finish_passkey(
+                conn, _relying_party(request), user.id, name, answer
+            )
+    except service.ConflictError:
+        return _json({"error": PASSKEY_EXISTS}, status_code=409)
+    except service.InvalidInputError:
+        return _json({"error": PASSKEY_FAILED}, status_code=400)
+    return _json({"ok": True})
+
+
+def _json(data: dict[str, object], status_code: int = 200) -> Response:
+    response = JSONResponse(data, status_code=status_code)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def _relying_party(request: Request) -> passkeys.RelyingParty:
+    origin: str = request.state.public_origin
+    return passkeys.relying_party(origin)
+
+
 async def _throttled_status_page(
     request: Request, user: CurrentUser, error: service.TooManyAttemptsError
 ) -> Response:
@@ -290,10 +352,12 @@ async def _mfa_status_page(
     async with pool.connection() as conn:
         active = await service.has_totp(conn, user.id)
         codes_left = await service.recovery_codes_left(conn, user.id)
+        passkey_list = await service.list_passkeys(conn, user.id)
     status_code = 200 if error is None else 400
     context = {
         "active": active,
         "codes_left": codes_left,
+        "passkeys": passkey_list,
         "required": user.needs_mfa_setup,
         "error": error,
     }
@@ -322,9 +386,9 @@ def _mfa_key(request: Request) -> Secret:
     return key
 
 
-async def _checked_form(request: Request) -> FormData:
+async def _checked_form(request: Request, max_part_size: int = 4096) -> FormData:
     """The form, if its CSRF token matches; small limits, no file uploads."""
-    form = await request.form(max_files=0, max_fields=10, max_part_size=4096)
+    form = await request.form(max_files=0, max_fields=10, max_part_size=max_part_size)
     submitted = form.get(CSRF_FIELD)
     if not isinstance(submitted, str) or not csrf_valid(request, submitted):
         raise HTTPException(status_code=403)
@@ -370,4 +434,11 @@ routes = [
     Route("/account/mfa/confirm", mfa_confirm, methods=["POST"]),
     Route("/account/mfa/recovery-codes", new_recovery_codes, methods=["POST"]),
     Route("/account/mfa/disable", mfa_disable, methods=["POST"]),
+    Route("/account/passkeys/options", passkey_options, methods=["POST"]),
+    Route("/account/passkeys", passkey_add, methods=["POST"]),
+    # Only this module's own files; StaticFiles refuses paths outside it.
+    Mount(
+        "/static/identity",
+        app=StaticFiles(directory=Path(__file__).parent / "static"),
+    ),
 ]

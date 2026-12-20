@@ -39,5 +39,30 @@
       <button type="submit">Instellen</button>
     </form>
   {% endif %}
+  <h2>Passkeys</h2>
+  <p>Met een passkey log je in met je vingerafdruk, gezicht of pincode van je
+    apparaat, zonder wachtwoord. Een nagemaakte site kan hem niet gebruiken.</p>
+  {% if passkeys %}
+    <ul>
+      {% for passkey in passkeys %}<li>{{ passkey.name }}</li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p>Je hebt nog geen passkeys.</p>
+  {% endif %}
+  <form id="passkey-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <p>
+      <label for="passkey-name">Naam (bijvoorbeeld "Laptop")</label>
+      <input id="passkey-name" name="name" maxlength="50" required>
+    </p>
+    <p>
+      <label for="passkey-password">Je wachtwoord</label>
+      <input id="passkey-password" name="password" type="password" autocomplete="current-password" maxlength="256" required>
+    </p>
+    <button type="submit">Passkey toevoegen</button>
+  </form>
+  <p id="passkey-status" role="status"></p>
+  <script src="/static/identity/passkeys.js" defer></script>
   <p><a href="/">Terug</a></p>
 {% endblock %}

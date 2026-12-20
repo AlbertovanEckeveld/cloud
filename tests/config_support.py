@@ -21,4 +21,5 @@ def make_config(
         debug=debug,
         database_url=database_url,
         mfa_key=random_mfa_key(),
+        public_origin="http://localhost:8000",
     )

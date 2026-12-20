@@ -6,6 +6,7 @@ Invalid configuration stops the app instead of falling back to a default.
 
 import base64
 import binascii
+import ipaddress
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -50,6 +51,9 @@ class Config:
     database_url: Secret
     # Encrypts MFA secrets at rest (AES-256-GCM): base64url of 32 bytes.
     mfa_key: Secret
+    # Where users reach the app, e.g. https://cloud.example.org. Passkeys
+    # are bound to its host name for good: decide it before anyone adds one.
+    public_origin: str
 
 
 def load_config(environ: Mapping[str, str]) -> Config:
@@ -64,11 +68,13 @@ def load_config(environ: Mapping[str, str]) -> Config:
         raise ConfigError("CLOUD_DEBUG must not be true when CLOUD_ENV is production")
     database_url = load_database_url(environ)
     mfa_key = _parse_key("CLOUD_MFA_KEY", environ.get("CLOUD_MFA_KEY", ""))
+    public_origin = _parse_origin(environ.get("CLOUD_PUBLIC_ORIGIN", ""))
     return Config(
         environment=environment,
         debug=debug,
         database_url=database_url,
         mfa_key=mfa_key,
+        public_origin=public_origin,
     )
 
 
@@ -123,3 +129,35 @@ def _parse_key(name: str, value: str) -> Secret:
             " print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())')"
         )
     return Secret(value)
+
+
+def _parse_origin(value: str) -> str:
+    # https only, except plain http for localhost (browsers treat that as
+    # secure too). An IP address is refused: passkeys need a host name.
+    message = (
+        "CLOUD_PUBLIC_ORIGIN must be https://<host>[:port] (http only for"
+        " localhost), without path, query or user name"
+    )
+    parts = urlsplit(value)
+    if (
+        not parts.hostname
+        or parts.path not in ("", "/")
+        or parts.query
+        or parts.fragment
+        or parts.username is not None
+    ):
+        raise ConfigError(message)
+    is_local = parts.scheme == "http" and parts.hostname == "localhost"
+    if parts.scheme != "https" and not is_local:
+        raise ConfigError(message)
+    if _is_ip_address(parts.hostname):
+        raise ConfigError(message)
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def _is_ip_address(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
