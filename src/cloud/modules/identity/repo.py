@@ -8,9 +8,11 @@ from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 
 from cloud.modules.identity.models import (
+    AuthorizationCode,
     ClientType,
     Member,
     Membership,
+    NewAccessToken,
     NewAuthorizationCode,
     OAuthClient,
     Organization,
@@ -681,6 +683,53 @@ async def nonce_in_use(conn: Conn, client_id: uuid.UUID, nonce: str) -> bool:
 
 async def purge_authorization_codes(conn: Conn) -> None:
     await conn.execute("DELETE FROM authorization_codes WHERE expires_at <= now()")
+
+
+async def take_authorization_code(
+    conn: Conn, code_hash: bytes
+) -> AuthorizationCode | None:
+    """Remove a live code and return it: in one statement, so it works once."""
+    cursor = await conn.execute(
+        "DELETE FROM authorization_codes"
+        " WHERE code_hash = %s AND expires_at > now()"
+        " RETURNING client_id, user_id, redirect_uri, scope, nonce,"
+        " code_challenge, auth_time",
+        [code_hash],
+    )
+    row = await cursor.fetchone()
+    if row is None:
+        return None
+    return AuthorizationCode(
+        client_id=row[0],
+        user_id=row[1],
+        redirect_uri=row[2],
+        scope=row[3],
+        nonce=row[4],
+        code_challenge=row[5],
+        auth_time=row[6],
+    )
+
+
+async def insert_access_token(
+    conn: Conn, token: NewAccessToken, token_hash: bytes, lifetime: timedelta
+) -> None:
+    await conn.execute(
+        "INSERT INTO access_tokens (id, token_hash, client_id, user_id, scope,"
+        " expires_at, created_at, updated_at)"
+        " VALUES (%s, %s, %s, %s, %s, now() + %s, now(), now())",
+        [
+            uuid.uuid7(),
+            token_hash,
+            token.client_id,
+            token.user_id,
+            token.scope,
+            lifetime,
+        ],
+    )
+
+
+async def purge_access_tokens(conn: Conn) -> None:
+    await conn.execute("DELETE FROM access_tokens WHERE expires_at <= now()")
 
 
 async def session_started_at(conn: Conn, token_hash: bytes) -> datetime | None:

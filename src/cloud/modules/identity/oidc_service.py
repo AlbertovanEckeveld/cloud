@@ -2,12 +2,13 @@
 
 Loads what oauth_server.py will ask for, lets it decide, writes what it
 produced, and audits the outcome, all in the caller's transaction. Codes
-are stored only as hashes.
+and tokens are stored only as hashes.
 """
 
 import hashlib
 import re
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -16,14 +17,19 @@ from psycopg.rows import TupleRow
 
 from cloud.core.audit import AuditEvent, Outcome, record
 from cloud.modules.identity import repo
+from cloud.modules.identity.models import AuthorizationCode, OAuthClient
 from cloud.modules.identity.oauth_server import (
+    ACCESS_TOKEN_LIFETIME,
     MAX_NONCE_LENGTH,
     Context,
+    IdTokenSigner,
     OAuthReply,
     OAuthRequest,
     check_authorization,
+    issue_token,
 )
 from cloud.modules.identity.service import NotAllowedError
+from cloud.modules.identity.signing_keys import SigningKeys
 
 type Conn = AsyncConnection[TupleRow]
 
@@ -31,6 +37,7 @@ type Conn = AsyncConnection[TupleRow]
 CODE_LIFETIME = timedelta(seconds=60)
 CLIENT_ID = re.compile(r"[A-Za-z0-9_-]{16,64}")
 MAX_SESSION_TOKEN = 100
+MAX_CODE_LENGTH = 100  # ours are 48 characters
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,12 +68,7 @@ async def authorize(
     if auth_time is None:
         raise NotAllowedError("not allowed")
     data = request.payload.data
-    client_id = data.get("client_id", "")
-    client = (
-        await repo.get_oauth_client(conn, client_id)
-        if CLIENT_ID.fullmatch(client_id)
-        else None
-    )
+    client = await _client(conn, data.get("client_id", ""))
     nonce = data.get("nonce", "")
     nonce_in_use = (
         client is not None
@@ -104,6 +106,69 @@ async def authorize(
         ),
     )
     return reply
+
+
+async def token(
+    conn: Conn, request: OAuthRequest, *, keys: SigningKeys, issuer: str
+) -> OAuthReply:
+    """One /token request: a code exchanged for tokens, at most once.
+
+    The code is taken out of the database before any check, so a wrong
+    verifier or redirect URI burns it: whoever tried it has it. A code
+    is only taken for a known client, so a guess at the client cannot
+    burn someone else's code.
+    """
+    client = code = user = None
+    if not request.repeats_a_parameter:  # refused by issue_token
+        data = request.payload.data
+        client = await _client(conn, data.get("client_id", ""))
+        value = data.get("code", "")
+        if client is not None and 0 < len(value) <= MAX_CODE_LENGTH:
+            code = await repo.take_authorization_code(conn, _digest(value))
+        if code is not None:
+            user = await repo.get_user(conn, code.user_id)
+    context = Context(
+        client=client, code=code, user=user, signer=IdTokenSigner(keys.active, issuer)
+    )
+    reply = issue_token(context, request)
+    if reply.status == 200:  # stored only if handed out
+        await repo.purge_access_tokens(conn)
+        for new in context.new_access_tokens:
+            await repo.insert_access_token(
+                conn, new, _digest(new.token), ACCESS_TOKEN_LIFETIME
+            )
+    if client is not None and code is not None:
+        await _audit_exchange(conn, client, code, reply)
+    return reply
+
+
+async def _client(conn: Conn, client_id: str) -> OAuthClient | None:
+    if not CLIENT_ID.fullmatch(client_id):
+        return None
+    return await repo.get_oauth_client(conn, client_id)
+
+
+async def _audit_exchange(
+    conn: Conn, client: OAuthClient, code: AuthorizationCode, reply: OAuthReply
+) -> None:
+    """Every use of a real code: a refused one may be a stolen code."""
+    issued = reply.status == 200
+    error = reply.body.get("error") if isinstance(reply.body, Mapping) else None
+    await record(
+        conn,
+        AuditEvent(
+            action=(
+                "identity.oauth_token_issued"
+                if issued
+                else "identity.oauth_token_refused"
+            ),
+            outcome=Outcome.SUCCESS if issued else Outcome.FAILURE,
+            actor_id=code.user_id,
+            target_type="oauth_client",
+            target_id=client.client_id,
+            details={"scope": code.scope} if issued else {"error": str(error)},
+        ),
+    )
 
 
 def _digest(value: str) -> bytes:

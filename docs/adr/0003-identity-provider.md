@@ -92,3 +92,30 @@ we met de OpenID-conformance-suite.
   geldt ook voor redirects na een formulier (inloggen, toestemming). Een
   pagina met `meta refresh` start een nieuwe navigatie, zodat de CSP streng
   kan blijven.
+
+## Aanvulling (2026-12-20): het token-endpoint (G2b)
+
+- **Alleen OpenID Connect.** Een verzoek zonder scope `openid` krijgt
+  `invalid_scope`: zonder `openid` is er geen ID-token, en een kale
+  OAuth-code hebben we nergens voor nodig.
+- **`sub` is `users.id`.** Simpel en stabiel. Nadelen, bewust geaccepteerd:
+  een UUIDv7 verraadt wanneer het account is aangemaakt, en elke app ziet
+  dezelfde waarde. De apps zijn vrijwel allemaal van onszelf.
+- **`email_verified` is altijd `false`.** Er is geen mailserver die een adres
+  bevestigt; ook een adres dat een beheerder invult is niet bevestigd.
+- **Een code werkt één keer.** Hij wordt uit de database gehaald en verwijderd
+  (`DELETE … RETURNING`) vóór elke controle, dus een poging met de verkeerde
+  verifier of redirect-URI verbrandt hem. Een gebruikte of geweigerde code
+  komt in de audit-trail (`identity.oauth_token_refused`).
+- **Bij hergebruik van een code trekken we geen tokens in**, al raadt
+  RFC 6749 §4.1.2 dat aan. PKCE met S256 is verplicht, dus een gestolen code
+  alleen is waardeloos, en zonder refresh-tokens leeft een access-token maar
+  10 minuten. Met refresh-tokens (G3) kijken we hier opnieuw naar.
+- **Levensduur:** access-token 10 minuten, ID-token 5 minuten. Er is nog geen
+  refresh-token; tot G3 vraagt een app stil opnieuw met `prompt=none`.
+- **Issuer:** `CLOUD_PUBLIC_ORIGIN`. Verandert het domein (K8), dan moeten de
+  apps opnieuw worden ingesteld.
+- **Alleen publieke clients aan `/token`** (`none` + PKCE). Confidential
+  clients met een secret komen met het clientbeheer (G4).
+- **Geen CORS.** `/token` is voor apps zelf; een browser-app op een ander
+  domein wordt door de origin-check geweigerd.

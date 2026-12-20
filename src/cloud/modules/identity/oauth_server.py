@@ -15,11 +15,13 @@ request URL from our own origin (Authlib demands https, and behind the
 proxy the app sees http); and only hashes of codes and tokens are stored.
 """
 
+import secrets
+import time
 import uuid
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any  # Authlib is untyped; see the module docstring.
 
 from authlib.oauth2 import AuthorizationServer, OAuth2Error, OAuth2Request
@@ -30,18 +32,28 @@ from authlib.oauth2.rfc6749 import (
     grants,
 )
 from authlib.oauth2.rfc7636 import CodeChallenge
-from authlib.oidc.core import OpenIDCode
+from authlib.oidc.core import AuthorizationCodeMixin, OpenIDCode
 from authlib.oidc.core.errors import ConsentRequiredError
+from joserfc.jwk import RSAKey
 
 from cloud.modules.identity.models import (
+    AuthorizationCode,
     ClientType,
+    NewAccessToken,
     NewAuthorizationCode,
     OAuthClient,
+    Status,
+    User,
 )
+from cloud.modules.identity.signing_keys import ALGORITHM
 
 SCOPES_SUPPORTED = ("openid", "profile", "email")
 S256_LENGTH = 43
 MAX_NONCE_LENGTH = 255  # as the database allows
+# Short: without refresh tokens (G3) the client asks again with prompt=none.
+ACCESS_TOKEN_LIFETIME = timedelta(minutes=10)
+# The client checks the ID token right away; it is not a session.
+ID_TOKEN_LIFETIME = timedelta(minutes=5)
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,15 +65,27 @@ class OAuthReply:
     location: str | None  # where to send the browser, if anywhere
 
 
+@dataclass(frozen=True, slots=True)
+class IdTokenSigner:
+    key: RSAKey  # the private key: never log or show it
+    issuer: str
+
+
 @dataclass(slots=True)
 class Context:
     """Everything one request may read, loaded beforehand, plus its writes."""
 
     client: OAuthClient | None
+    # /authorize
     user_id: uuid.UUID | None = None
     auth_time: datetime | None = None
     nonce_in_use: bool = False
     new_codes: list[NewAuthorizationCode] = field(default_factory=list)
+    # /token: the code is already taken out of the database
+    code: AuthorizationCode | None = None
+    user: User | None = None
+    signer: IdTokenSigner | None = None
+    new_access_tokens: list[NewAccessToken] = field(default_factory=list)
 
 
 class OAuthRequest(OAuth2Request):  # type: ignore[misc]  # Authlib is untyped
@@ -93,6 +117,10 @@ class OAuthRequest(OAuth2Request):  # type: ignore[misc]  # Authlib is untyped
     @property
     def form(self) -> dict[str, str]:
         return self._form
+
+    @property
+    def repeats_a_parameter(self) -> bool:
+        return any(len(values) > 1 for values in self.payload.datalist.values())
 
 
 class _Payload(OAuth2Payload):  # type: ignore[misc]  # Authlib is untyped
@@ -144,8 +172,48 @@ class _Client(ClientMixin):  # type: ignore[misc]  # Authlib is untyped
         return grant_type == "authorization_code"
 
 
+class _Code(AuthorizationCodeMixin):  # type: ignore[misc]  # Authlib is untyped
+    def __init__(self, code: AuthorizationCode) -> None:
+        self.code = code
+        # Read by Authlib's PKCE check; only S256 is ever stored.
+        self.code_challenge = code.code_challenge
+        self.code_challenge_method = "S256"
+
+    def get_redirect_uri(self) -> str:
+        return self.code.redirect_uri
+
+    def get_scope(self) -> str:
+        return self.code.scope
+
+    def get_nonce(self) -> str:
+        return self.code.nonce
+
+    def get_auth_time(self) -> int:
+        return int(self.code.auth_time.timestamp())
+
+
 class _AuthorizationCodeGrant(grants.AuthorizationCodeGrant):  # type: ignore[misc]  # untyped
     TOKEN_ENDPOINT_AUTH_METHODS = ["none"]
+
+    def query_authorization_code(self, code: str, client: _Client) -> _Code | None:
+        # The service took it out of the database by the hash of this code.
+        stored = self.server.context.code
+        if stored is None or stored.client_id != client.client.id:
+            return None
+        return _Code(stored)
+
+    def delete_authorization_code(self, authorization_code: _Code) -> None:
+        pass  # already deleted, before Authlib was called
+
+    def authenticate_user(self, authorization_code: _Code) -> User | None:
+        user: User | None = self.server.context.user
+        if (
+            user is None
+            or user.id != authorization_code.code.user_id
+            or user.status is not Status.ACTIVE
+        ):
+            return None
+        return user
 
     def save_authorization_code(self, code: str, request: Any) -> None:
         context: Context = self.server.context
@@ -206,6 +274,66 @@ class _OpenID(OpenIDCode):  # type: ignore[misc]  # Authlib is untyped
         # A nonce seen again in a live code is a replayed request.
         return self.context.nonce_in_use
 
+    # The ID token: Authlib builds the claims and signs with joserfc.
+
+    def resolve_client_private_key(self, client: _Client) -> RSAKey:
+        return self._signer().key
+
+    def get_client_algorithm(self, client: _Client) -> str:
+        return ALGORITHM
+
+    def get_encode_header(self, client: _Client) -> dict[str, str]:
+        return {"alg": ALGORITHM, "typ": "JWT", "kid": str(self._signer().key.kid)}
+
+    def get_client_claims(self, client: _Client) -> dict[str, object]:
+        now = int(time.time())
+        return {
+            "iss": self._signer().issuer,
+            "aud": client.get_client_id(),
+            "iat": now,
+            "exp": now + int(ID_TOKEN_LIFETIME.total_seconds()),
+        }
+
+    def generate_user_info(self, user: User, scope: str) -> dict[str, object]:
+        return _claims(user, scope)
+
+    def _signer(self) -> IdTokenSigner:
+        if self.context.signer is None:
+            raise InvalidRequestError("no signing key")  # never: checked anyway
+        return self.context.signer
+
+
+def _claims(user: User, scope: str) -> dict[str, object]:
+    """Only what the scope names: minimal claims (docs/identity-provider.md)."""
+    scopes = scope.split()
+    claims: dict[str, object] = {"sub": str(user.id)}
+    if "profile" in scopes:
+        claims["name"] = user.display_name
+        claims["preferred_username"] = user.username
+    if "email" in scopes and user.email is not None:
+        claims["email"] = user.email
+        claims["email_verified"] = False  # no mail server has ever checked it
+    return claims
+
+
+def _bearer_token(
+    grant_type: str,
+    client: _Client,
+    user: User | None = None,
+    scope: str | None = None,
+    expires_in: int | None = None,
+    include_refresh_token: bool = True,
+) -> dict[str, object]:
+    # Opaque (docs/adr/0003): 256 random bits; only the hash is stored.
+    # Never a refresh token: rotation with reuse detection comes in G3.
+    return {
+        # The token type of RFC 6750, not a secret.
+        "token_type": "Bearer",  # nosec B105
+        "access_token": secrets.token_urlsafe(32),
+        "expires_in": int(ACCESS_TOKEN_LIFETIME.total_seconds()),
+        "scope": scope or "",
+    }
+
 
 class _Server(AuthorizationServer):  # type: ignore[misc]  # Authlib is untyped
     """One per request: the context it reads is never shared."""
@@ -216,6 +344,7 @@ class _Server(AuthorizationServer):  # type: ignore[misc]  # Authlib is untyped
         self.register_grant(
             _AuthorizationCodeGrant, [_S256Only(required=True), _OpenID(context)]
         )
+        self.register_token_generator("default", _bearer_token)
 
     def query_client(self, client_id: str) -> _Client | None:
         client = self.context.client
@@ -231,6 +360,17 @@ class _Server(AuthorizationServer):  # type: ignore[misc]  # Authlib is untyped
     ) -> OAuthReply:
         location = next((v for k, v in headers if k.lower() == "location"), None)
         return OAuthReply(status=status_code, body=payload, location=location)
+
+    def save_token(self, token: dict[str, Any], request: OAuthRequest) -> None:
+        user: User = request.user
+        self.context.new_access_tokens.append(
+            NewAccessToken(
+                token=token["access_token"],
+                client_id=request.client.client.id,
+                user_id=user.id,
+                scope=token["scope"],
+            )
+        )
 
     def send_signal(self, name: str, *args: Any, **kwargs: Any) -> None:
         pass  # the service audits what happened, from the outcome
@@ -286,3 +426,16 @@ def check_authorization(
         reply: OAuthReply = server.handle_error_response(request, error)
         return reply
     return PendingAuthorization(server, grant, request)
+
+
+def issue_token(context: Context, request: OAuthRequest) -> OAuthReply:
+    """Answer a /token request: the tokens, or the error (never redirected)."""
+    server = _Server(context)
+    if request.repeats_a_parameter:
+        # RFC 6749 3.2. Authlib reads some values first-wins and others
+        # last-wins, so a repeated one could stand in for the checked one.
+        error = InvalidRequestError("a parameter is repeated")
+        refused: OAuthReply = server.handle_error_response(request, error)
+        return refused
+    reply: OAuthReply = server.create_token_response(request)
+    return reply

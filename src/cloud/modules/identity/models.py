@@ -105,3 +105,26 @@ class NewAuthorizationCode:
     nonce: str
     code_challenge: str
     auth_time: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class AuthorizationCode:
+    """A code taken from the database at /token: what it was bound to."""
+
+    client_id: uuid.UUID
+    user_id: uuid.UUID
+    redirect_uri: str
+    scope: str
+    nonce: str
+    code_challenge: str
+    auth_time: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class NewAccessToken:
+    """What /token hands out; the token itself is only its hash in the DB."""
+
+    token: str  # for the response only: never log or store it
+    client_id: uuid.UUID
+    user_id: uuid.UUID
+    scope: str

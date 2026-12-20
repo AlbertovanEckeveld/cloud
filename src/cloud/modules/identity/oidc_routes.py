@@ -22,6 +22,9 @@ SCOPE_TEXT = {
     "email": "Je e-mailadres",
 }
 DECISIONS = {"allow": True, "deny": False}
+FORM_URLENCODED = "application/x-www-form-urlencoded"
+# RFC 6749 5.1: a response with tokens must never be cached.
+NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 
 
 async def jwks(request: Request) -> Response:
@@ -87,6 +90,38 @@ async def _authorize(
     return _reply(request, result)
 
 
+async def token(request: Request) -> Response:
+    """Called by the app itself, not a browser: no cookies, no CSRF token.
+
+    The client proves itself with the PKCE verifier. Cross-site browser
+    requests are refused by the origin check, on purpose: no CORS.
+    """
+    content_type = request.headers.get("content-type", "").partition(";")[0]
+    if content_type.strip().lower() != FORM_URLENCODED:
+        return _token_reply(OAuthReply(400, {"error": "invalid_request"}, None))
+    form = await request.form(max_files=0, max_fields=10, max_part_size=4096)
+    fields = [(k, v) for k, v in form.multi_items() if isinstance(v, str)]
+    origin: str = request.state.public_origin
+    oauth_request = OAuthRequest(
+        method="POST",
+        uri=f"{origin}/token",  # our own origin, never the Host header
+        headers=dict(request.headers),
+        query=[],
+        form=fields,
+        from_query=False,
+    )
+    pool: Pool = request.state.db_pool
+    async with pool.connection() as conn:
+        reply = await oidc_service.token(
+            conn, oauth_request, keys=request.state.signing_keys, issuer=origin
+        )
+    return _token_reply(reply)
+
+
+def _token_reply(reply: OAuthReply) -> Response:
+    return JSONResponse(reply.body, status_code=reply.status, headers=NO_STORE)
+
+
 def _reply(request: Request, reply: OAuthReply) -> Response:
     if reply.location is None:
         # Never redirected: the client or its redirect URI is not valid.
@@ -107,4 +142,5 @@ routes = [
     Route("/jwks.json", jwks, methods=["GET"]),
     Route("/authorize", authorize, methods=["GET"]),
     Route("/authorize", authorize_decision, methods=["POST"]),
+    Route("/token", token, methods=["POST"]),
 ]
