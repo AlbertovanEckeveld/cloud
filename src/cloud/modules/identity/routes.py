@@ -31,6 +31,7 @@ TOO_MANY_ATTEMPTS = (
 )
 MAX_CODE_INPUT = 20
 WRONG_CODE = "De code klopt niet. Probeer het opnieuw."
+REAUTH_FAILED = "Het wachtwoord klopt niet."
 LOGIN_EXPIRED = "Inloggen is verlopen. Log opnieuw in."
 # __Host-: Secure, Path=/ and no Domain enforced by the browser, like the
 # session cookie. Holds the challenge between password and code.
@@ -202,8 +203,10 @@ async def mfa_confirm(request: Request) -> Response:
     async with pool.connection() as conn:
         if isinstance(code, str) and len(code) <= MAX_CODE_INPUT:
             try:
-                await service.confirm_totp(conn, _mfa_key(request), user.id, code)
-                return RedirectResponse("/account/mfa", status_code=303)
+                codes = await service.confirm_totp(
+                    conn, _mfa_key(request), user.id, code
+                )
+                return _page(request, "recovery_codes.html", {"codes": codes})
             except service.InvalidInputError:
                 pass
         pending = await service.pending_totp(conn, _mfa_key(request), user.id)
@@ -212,14 +215,42 @@ async def mfa_confirm(request: Request) -> Response:
     return _setup_page(request, pending, error=WRONG_CODE)
 
 
+async def new_recovery_codes(request: Request) -> Response:
+    user = current_user(request)
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    form = await _checked_form(request)
+    password = form.get("password")
+    if not isinstance(password, str) or len(password) > MAX_PASSWORD_INPUT:
+        return await _mfa_status_page(request, user, error=REAUTH_FAILED)
+    pool: Pool = request.state.db_pool
+    try:
+        async with pool.connection() as conn:
+            codes = await service.regenerate_recovery_codes(
+                conn, user.id, password, ip=_client_ip(request)
+            )
+    except service.InvalidInputError:
+        return RedirectResponse("/account/mfa", status_code=303)
+    except service.TooManyAttemptsError as error:
+        message = TOO_MANY_ATTEMPTS.format(seconds=error.retry_after)
+        response = await _mfa_status_page(request, user, error=message)
+        response.status_code = 429
+        response.headers["Retry-After"] = str(error.retry_after)
+        return response
+    if codes is None:
+        return await _mfa_status_page(request, user, error=REAUTH_FAILED)
+    return _page(request, "recovery_codes.html", {"codes": codes})
+
+
 async def _mfa_status_page(
     request: Request, user: CurrentUser, error: str | None = None
 ) -> Response:
     pool: Pool = request.state.db_pool
     async with pool.connection() as conn:
         active = await service.has_totp(conn, user.id)
+        codes_left = await service.recovery_codes_left(conn, user.id)
     status_code = 200 if error is None else 400
-    context = {"active": active, "error": error}
+    context = {"active": active, "codes_left": codes_left, "error": error}
     return _page(request, "mfa.html", context, status_code=status_code)
 
 
@@ -291,4 +322,5 @@ routes = [
     Route("/account/mfa", mfa_status, methods=["GET"]),
     Route("/account/mfa/setup", mfa_setup, methods=["POST"]),
     Route("/account/mfa/confirm", mfa_confirm, methods=["POST"]),
+    Route("/account/mfa/recovery-codes", new_recovery_codes, methods=["POST"]),
 ]

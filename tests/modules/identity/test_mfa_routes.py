@@ -6,7 +6,8 @@ import pyotp
 import pytest
 
 from asgi_support import Response
-from web_support import Client, csrf_from
+from cloud.modules.identity import service
+from web_support import PASSWORD, Client, csrf_from
 
 
 def secret_on(page: Response) -> str:
@@ -80,8 +81,8 @@ async def test_a_correct_code_turns_it_on(client: Client, username: str) -> None
 
     response = await confirm(client, page, pyotp.TOTP(secret_on(page)).now())
 
-    assert response.status == 303
-    assert response.headers["location"] == "/account/mfa"
+    # Turning it on shows the recovery codes, once (see test below).
+    assert response.status == 200
     status = await client.get("/account/mfa")
     assert b"staat aan" in status.body
     assert b'action="/account/mfa/setup"' not in status.body
@@ -103,7 +104,7 @@ async def test_a_wrong_code_shows_the_same_qr_code_again(
     assert response.status == 400
     assert b'role="alert"' in response.body
     assert secret_on(response) == secret
-    assert (await confirm(client, response, right)).status == 303
+    assert (await confirm(client, response, right)).status == 200
 
 
 @pytest.mark.asyncio
@@ -140,3 +141,111 @@ async def test_confirm_without_setup_is_refused(client: Client, username: str) -
     response = await confirm(client, page, "123456")
 
     assert response.status == 400
+
+
+CODE = re.compile(rb"[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){3}")
+
+
+async def turn_on(client: Client, username: str) -> Response:
+    await client.login(username)
+    page = await start_setup(client)
+    return await confirm(client, page, pyotp.TOTP(secret_on(page)).now())
+
+
+@pytest.mark.asyncio
+async def test_turning_it_on_shows_ten_recovery_codes_once(
+    client: Client, username: str
+) -> None:
+    page = await turn_on(client, username)
+
+    assert len(set(CODE.findall(page.body))) == 10
+    assert page.headers["cache-control"] == "no-store"
+    status = await client.get("/account/mfa")
+    assert not CODE.findall(status.body)
+    assert b"10 herstelcodes" in status.body
+
+
+async def new_codes(client: Client, password: str) -> Response:
+    status = await client.get("/account/mfa")
+    return await client.post(
+        "/account/mfa/recovery-codes",
+        {"csrf_token": await csrf_from(status), "password": password},
+    )
+
+
+@pytest.mark.asyncio
+async def test_new_recovery_codes_with_the_password(
+    client: Client, username: str
+) -> None:
+    first = set(CODE.findall((await turn_on(client, username)).body))
+
+    page = await new_codes(client, PASSWORD)
+
+    assert page.status == 200
+    fresh = set(CODE.findall(page.body))
+    assert len(fresh) == 10
+    assert not fresh & first
+    assert page.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.asyncio
+async def test_new_recovery_codes_with_a_wrong_password_are_refused(
+    client: Client, username: str
+) -> None:
+    await turn_on(client, username)
+
+    page = await new_codes(client, "not the right password")
+
+    assert page.status == 400
+    assert b'role="alert"' in page.body
+    assert not CODE.findall(page.body)
+
+
+@pytest.mark.asyncio
+async def test_new_recovery_codes_need_a_csrf_token(
+    client: Client, username: str
+) -> None:
+    await turn_on(client, username)
+
+    response = await client.post("/account/mfa/recovery-codes", {"password": PASSWORD})
+
+    assert response.status == 403
+
+
+@pytest.mark.asyncio
+async def test_new_recovery_codes_need_a_login(client: Client) -> None:
+    token = await client.csrf()
+
+    response = await client.post(
+        "/account/mfa/recovery-codes", {"csrf_token": token, "password": PASSWORD}
+    )
+
+    assert response.status == 303
+    assert response.headers["location"] == "/login"
+
+
+@pytest.mark.asyncio
+async def test_new_recovery_codes_without_totp_go_back(
+    client: Client, username: str
+) -> None:
+    await client.login(username)
+
+    response = await new_codes(client, PASSWORD)
+
+    assert response.status == 303
+    assert response.headers["location"] == "/account/mfa"
+
+
+@pytest.mark.asyncio
+async def test_guessing_the_password_for_new_codes_gets_429(
+    client: Client, username: str
+) -> None:
+    await turn_on(client, username)
+    for _ in range(service.FREE_FAILURES_PER_USERNAME):
+        assert (await new_codes(client, "not the right password")).status == 400
+
+    response = await new_codes(client, PASSWORD)
+
+    assert response.status == 429
+    assert int(response.headers["retry-after"]) >= 1
+    assert not CODE.findall(response.body)

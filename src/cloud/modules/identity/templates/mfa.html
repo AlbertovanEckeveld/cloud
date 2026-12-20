@@ -5,6 +5,17 @@
   {% if error %}<p role="alert">{{ error }}</p>{% endif %}
   {% if active %}
     <p>Tweestapsverificatie staat aan.</p>
+    <p>Je hebt nog {{ codes_left }} herstelcodes.</p>
+    <h2>Nieuwe herstelcodes</h2>
+    <p>De oude codes werken daarna niet meer.</p>
+    <form method="post" action="/account/mfa/recovery-codes">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <p>
+        <label for="password">Je wachtwoord</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" maxlength="256" required>
+      </p>
+      <button type="submit">Nieuwe codes maken</button>
+    </form>
   {% else %}
     <p>Tweestapsverificatie staat uit. Met een authenticator-app op je telefoon
       is je account ook veilig als iemand je wachtwoord kent.</p>

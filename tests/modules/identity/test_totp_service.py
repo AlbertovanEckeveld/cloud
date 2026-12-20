@@ -75,7 +75,8 @@ async def test_a_correct_code_activates_it(db: Conn, key: Secret, alice: User) -
 
     assert await service.has_totp(db, alice.id) is True
     assert await audit_actions(db) == [
-        ("identity.mfa_enabled", alice.id, str(alice.id))
+        ("identity.mfa_enabled", alice.id, str(alice.id)),
+        ("identity.recovery_codes_created", alice.id, str(alice.id)),
     ]
 
 

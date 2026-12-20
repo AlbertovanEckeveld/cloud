@@ -24,7 +24,7 @@ from psycopg.rows import TupleRow
 
 from cloud.core.audit import AuditEvent, Outcome, record
 from cloud.core.config import Secret
-from cloud.modules.identity import passwords, repo, totp
+from cloud.modules.identity import passwords, recovery, repo, totp
 from cloud.modules.identity.models import Organization, Role, Status, User
 
 type Conn = AsyncConnection[TupleRow]
@@ -329,10 +329,8 @@ async def complete_mfa(
     found = await repo.get_totp(conn, user.id)
     if found is None or not found.confirmed:
         raise ChallengeExpiredError  # MFA was reset in the meantime
-    secret = totp.decrypt(key, user.id, found.secret_ciphertext)
-    step = totp.matching_step(secret, code, time.time())
-    # use_totp_step refuses a step used before: no code works twice.
-    if step is None or not await repo.use_totp_step(conn, user.id, step):
+    method = await _second_factor(conn, key, user.id, found.secret_ciphertext, code)
+    if method is None:
         await _record_failure(conn, digest, ip)
         await record(
             conn,
@@ -348,7 +346,26 @@ async def complete_mfa(
     if not await repo.use_challenge(conn, token_hash):
         raise ChallengeExpiredError  # used by a parallel request
     await repo.delete_login_failures(conn, digest)
-    return await _start_session(conn, user, ip, user_agent, {"mfa": "totp"})
+    return await _start_session(conn, user, ip, user_agent, {"mfa": method})
+
+
+async def _second_factor(
+    conn: Conn, key: Secret, user_id: uuid.UUID, ciphertext: bytes, code: str
+) -> str | None:
+    """Which factor `code` proves ("totp" or "recovery_code"), or None.
+
+    Either way the code is used up in one statement: no code works twice.
+    """
+    if totp.CODE.fullmatch(code.replace(" ", "")):
+        secret = totp.decrypt(key, user_id, ciphertext)
+        step = totp.matching_step(secret, code, time.time())
+        if step is not None and await repo.use_totp_step(conn, user_id, step):
+            return "totp"
+        return None
+    code_hash = recovery.digest(code)
+    if code_hash is not None and await repo.use_recovery_code(conn, user_id, code_hash):
+        return "recovery_code"
+    return None
 
 
 async def _start_session(
@@ -482,8 +499,13 @@ async def begin_totp(conn: Conn, key: Secret, user_id: uuid.UUID) -> TotpEnrollm
     return TotpEnrollment(secret=secret, uri=totp.enrollment_uri(secret, user.username))
 
 
-async def confirm_totp(conn: Conn, key: Secret, user_id: uuid.UUID, code: str) -> None:
-    """Activate the pending secret, if `code` proves the app has it."""
+async def confirm_totp(
+    conn: Conn, key: Secret, user_id: uuid.UUID, code: str
+) -> list[str]:
+    """Activate the pending secret, if `code` proves the app has it.
+
+    Returns the new recovery codes: show them once, never store or log them.
+    """
     found = await repo.get_totp(conn, user_id)
     if found is None or found.confirmed:
         raise InvalidInputError("start setting up two-step verification first")
@@ -495,6 +517,43 @@ async def confirm_totp(conn: Conn, key: Secret, user_id: uuid.UUID, code: str) -
         # Confirmed by a parallel request in the meantime.
         raise InvalidInputError("start setting up two-step verification first")
     await _audit(conn, "identity.mfa_enabled", user_id, "user", user_id)
+    return await _issue_recovery_codes(conn, user_id)
+
+
+async def regenerate_recovery_codes(
+    conn: Conn,
+    user_id: uuid.UUID,
+    password: str,
+    *,
+    ip: IPv4Address | IPv6Address | None,
+) -> list[str] | None:
+    """New recovery codes (the old ones stop working); None if the password
+    is wrong. The password is asked again, so a stolen session alone cannot
+    issue codes. None rather than an error, so the failure is committed."""
+    user = await repo.get_user(conn, user_id)
+    if user is None:
+        raise NotAllowedError("not allowed")
+    if not await has_totp(conn, user_id):
+        raise InvalidInputError("turn on two-step verification first")
+    digest = _username_digest(user.username)
+    await _check_throttle(conn, digest, ip)
+    stored = await repo.get_password_hash(conn, user_id)
+    if stored is None or not await passwords.verify_password(stored, password):
+        await _record_failure(conn, digest, ip)
+        return None
+    return await _issue_recovery_codes(conn, user_id)
+
+
+async def recovery_codes_left(conn: Conn, user_id: uuid.UUID) -> int:
+    return await repo.count_unused_recovery_codes(conn, user_id)
+
+
+async def _issue_recovery_codes(conn: Conn, user_id: uuid.UUID) -> list[str]:
+    codes = recovery.new_codes()
+    hashes = [recovery.digest(code) for code in codes]
+    await repo.replace_recovery_codes(conn, user_id, [h for h in hashes if h])
+    await _audit(conn, "identity.recovery_codes_created", user_id, "user", user_id)
+    return codes
 
 
 async def pending_totp(

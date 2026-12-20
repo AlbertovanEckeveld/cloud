@@ -358,3 +358,35 @@ async def use_challenge(conn: Conn, token_hash: bytes) -> bool:
 
 async def purge_challenges(conn: Conn) -> None:
     await conn.execute("DELETE FROM login_challenges WHERE expires_at <= now()")
+
+
+async def replace_recovery_codes(
+    conn: Conn, user_id: uuid.UUID, code_hashes: list[bytes]
+) -> None:
+    await conn.execute("DELETE FROM recovery_codes WHERE user_id = %s", [user_id])
+    async with conn.cursor() as cursor:
+        await cursor.executemany(
+            "INSERT INTO recovery_codes (id, user_id, code_hash, created_at,"
+            " updated_at) VALUES (%s, %s, %s, now(), now())",
+            [(uuid.uuid7(), user_id, code_hash) for code_hash in code_hashes],
+        )
+
+
+async def use_recovery_code(conn: Conn, user_id: uuid.UUID, code_hash: bytes) -> bool:
+    """Mark an unused code as used; False if there is none. One statement,
+    so two requests with the same code cannot both pass."""
+    cursor = await conn.execute(
+        "UPDATE recovery_codes SET used_at = now() WHERE user_id = %s"
+        " AND code_hash = %s AND used_at IS NULL RETURNING id",
+        [user_id, code_hash],
+    )
+    return await cursor.fetchone() is not None
+
+
+async def count_unused_recovery_codes(conn: Conn, user_id: uuid.UUID) -> int:
+    cursor = await conn.execute(
+        "SELECT count(*) FROM recovery_codes WHERE user_id = %s AND used_at IS NULL",
+        [user_id],
+    )
+    row = await cursor.fetchone()
+    return 0 if row is None else int(row[0])

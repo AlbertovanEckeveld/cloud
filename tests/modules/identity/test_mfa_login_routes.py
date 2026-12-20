@@ -173,3 +173,24 @@ async def test_logged_in_users_skip_the_code_page(
 
     assert response.status == 303
     assert response.headers["location"] == "/"
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_code_logs_in(
+    client: Client, migrated_database: Secret, user_with_totp: tuple[str, str]
+) -> None:
+    name, _ = user_with_totp
+    async with await AsyncConnection.connect(migrated_database.reveal()) as conn:
+        user = await repo.get_user_by_username(conn, name)
+        assert user is not None
+        codes = await service.regenerate_recovery_codes(
+            conn, user.id, PASSWORD, ip=None
+        )
+        await conn.commit()
+    assert codes is not None
+    await client.login(name)
+
+    response = await send_code(client, codes[0])
+
+    assert response.status == 303
+    assert (await client.get("/")).status == 200
