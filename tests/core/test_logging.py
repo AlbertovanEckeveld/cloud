@@ -123,6 +123,25 @@ def test_debug_lowers_the_level() -> None:
     assert logging.getLogger().level == logging.INFO
 
 
+@pytest.mark.usefixtures("restore_logging")
+@pytest.mark.parametrize("debug", [True, False])
+def test_authlib_never_logs_its_debug_lines(
+    caplog: pytest.LogCaptureFixture, debug: bool
+) -> None:
+    # Authlib logs whole tokens at DEBUG ("Issue token %r to %r").
+    configure_logging(debug=debug)
+    caplog.set_level(logging.DEBUG)
+    grant_logger = logging.getLogger("authlib.oauth2.rfc6749.grants.authorization_code")
+
+    grant_logger.debug("Issue token %r", {"access_token": "secret-token-value"})
+    grant_logger.info("an info line")
+    grant_logger.warning("a warning")
+
+    assert "secret-token-value" not in caplog.text
+    assert "an info line" not in caplog.text
+    assert "a warning" in caplog.text
+
+
 # --- RequestLogMiddleware ---------------------------------------------------
 
 

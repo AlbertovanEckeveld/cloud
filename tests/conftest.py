@@ -71,7 +71,7 @@ async def db(migrated_database: Secret) -> AsyncIterator[AsyncConnection[TupleRo
             await conn.rollback()
 
 
-LOGGERS = ["", "uvicorn", "uvicorn.error", "uvicorn.access"]
+LOGGERS = ["", "uvicorn", "uvicorn.error", "uvicorn.access", "authlib"]
 
 
 @pytest.fixture

@@ -68,6 +68,9 @@ def configure_logging(*, debug: bool) -> None:
     # uvicorn's access log includes the query string; ours replaces it. Also
     # pass --no-access-log to uvicorn; this is the second line of defense.
     logging.getLogger("uvicorn.access").disabled = True
+    # Authlib logs whole tokens at DEBUG ("Issue token %r to %r") and
+    # nothing we need below WARNING: even in debug mode only warnings pass.
+    logging.getLogger("authlib").setLevel(logging.WARNING)
 
 
 class RequestLogMiddleware:
