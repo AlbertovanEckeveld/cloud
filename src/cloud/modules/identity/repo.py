@@ -43,8 +43,18 @@ async def get_user(conn: Conn, user_id: uuid.UUID) -> User | None:
         [user_id],
     )
     row = await cursor.fetchone()
-    if row is None:
-        return None
+    return None if row is None else _user_from_row(row)
+
+
+async def list_users(conn: Conn) -> list[User]:
+    cursor = await conn.execute(
+        "SELECT id, username, display_name, email, status, is_platform_admin"
+        " FROM users ORDER BY username"
+    )
+    return [_user_from_row(row) for row in await cursor.fetchall()]
+
+
+def _user_from_row(row: TupleRow) -> User:
     return User(
         id=row[0],
         username=row[1],
@@ -52,6 +62,12 @@ async def get_user(conn: Conn, user_id: uuid.UUID) -> User | None:
         email=row[3],
         status=Status(row[4]),
         is_platform_admin=row[5],
+    )
+
+
+async def set_user_status(conn: Conn, user_id: uuid.UUID, status: Status) -> None:
+    await conn.execute(
+        "UPDATE users SET status = %s WHERE id = %s", [status.value, user_id]
     )
 
 

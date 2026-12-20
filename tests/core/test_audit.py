@@ -117,6 +117,22 @@ async def test_database_rejects_a_malformed_action(db: Conn) -> None:
 
 
 @pytest.mark.asyncio
+async def test_every_outcome_can_be_stored(db: Conn) -> None:
+    for outcome in Outcome:
+        await record(db, replace(BASE, outcome=outcome))
+
+
+@pytest.mark.asyncio
+async def test_database_rejects_an_unknown_outcome(db: Conn) -> None:
+    with pytest.raises(psycopg.errors.CheckViolation):
+        await db.execute(
+            "INSERT INTO audit_events (id, action, outcome, created_at, updated_at)"
+            " VALUES (%s, 'identity.login', 'maybe', now(), now())",
+            [uuid.uuid7()],
+        )
+
+
+@pytest.mark.asyncio
 async def test_events_cannot_be_updated(db: Conn) -> None:
     event_id = await record(db, BASE)
 

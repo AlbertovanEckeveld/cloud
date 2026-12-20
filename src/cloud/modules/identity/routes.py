@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from datetime import timedelta
 from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path
+from typing import NoReturn
 
 from markupsafe import Markup
 from starlette.datastructures import FormData
@@ -21,6 +22,7 @@ from cloud.core.config import Secret
 from cloud.core.csrf import CSRF_FIELD, csrf_token, csrf_valid, set_csrf_cookie
 from cloud.core.db import Pool
 from cloud.modules.identity import passkeys, service, totp
+from cloud.modules.identity.models import Status
 
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 
@@ -63,6 +65,17 @@ MFA_SETUP_PATHS = frozenset(
     }
 )
 COOKIE_MAX_AGE = int(timedelta(days=30).total_seconds())
+MAX_NAME_INPUT = 200
+USER_NOT_CREATED = (
+    "De gebruiker is niet aangemaakt. Gebruikersnaam: 3-32 tekens (a-z, 0-9,"
+    " '.', '_' of '-'). Wachtwoord: minstens 12 tekens en niet makkelijk te raden."
+)
+USERNAME_TAKEN = "Deze gebruikersnaam bestaat al."
+WEAK_NEW_LOGIN = (
+    "Het nieuwe wachtwoord is niet ingesteld: minstens 12 tekens en niet"
+    " makkelijk te raden."
+)
+INVALID_STATUS = "Kies actief of uitgeschakeld."
 
 
 async def home(request: Request) -> Response:
@@ -411,6 +424,256 @@ async def passkey_remove(request: Request) -> Response:
     return RedirectResponse("/account/mfa", status_code=303)
 
 
+# --- /admin/users: platform admins (the service checks the rights) --------
+
+
+async def admin_users(request: Request) -> Response:
+    actor = current_user(request)
+    if actor is None:
+        return RedirectResponse("/login", status_code=303)
+    try:
+        return await _users_page(request, actor)
+    except service.NotAllowedError:
+        return await _denied(request, actor, "identity.users_listed", None)
+
+
+async def admin_create_user(request: Request) -> Response:
+    actor = current_user(request)
+    if actor is None:
+        return RedirectResponse("/login", status_code=303)
+    form = await _checked_form(request)
+    username, name = form.get("username"), form.get("display_name")
+    password = form.get("password")
+    if (
+        not isinstance(username, str)
+        or not isinstance(name, str)
+        or not isinstance(password, str)
+        or len(username) > MAX_USERNAME_INPUT
+        or len(name) > MAX_NAME_INPUT
+        or len(password) > MAX_PASSWORD_INPUT
+    ):
+        return await _create_failed(request, actor, USER_NOT_CREATED, 400)
+    pool: Pool = request.state.db_pool
+    try:
+        # One transaction: a refused password leaves no user without one.
+        async with pool.connection() as conn:
+            user = await service.create_user(
+                conn, actor.id, username=username, display_name=name
+            )
+            await service.set_password(conn, actor.id, user.id, password)
+    except service.NotAllowedError:
+        return await _denied(request, actor, "identity.user_created", None)
+    except service.ConflictError:
+        return await _create_failed(request, actor, USERNAME_TAKEN, 409)
+    except service.InvalidInputError:
+        return await _create_failed(request, actor, USER_NOT_CREATED, 400)
+    return RedirectResponse(f"/admin/users/{user.id}", status_code=303)
+
+
+async def admin_user(request: Request) -> Response:
+    actor = current_user(request)
+    if actor is None:
+        return RedirectResponse("/login", status_code=303)
+    target: uuid.UUID = request.path_params["user_id"]
+    try:
+        return await _user_page(request, actor, target)
+    except service.NotAllowedError:
+        return await _denied(request, actor, "identity.user_viewed", target)
+
+
+async def admin_set_status(request: Request) -> Response:
+    actor = current_user(request)
+    if actor is None:
+        return RedirectResponse("/login", status_code=303)
+    target: uuid.UUID = request.path_params["user_id"]
+    form = await _checked_form(request)
+    status = _parse_status(form.get("status"))
+    admin_password = form.get("admin_password")
+    attempted = (
+        "identity.user_enabled" if status is Status.ACTIVE else "identity.user_disabled"
+    )
+    if status is None:
+        return await _admin_form_failed(
+            request, actor, target, attempted, INVALID_STATUS
+        )
+    if not isinstance(admin_password, str) or len(admin_password) > MAX_PASSWORD_INPUT:
+        return await _admin_form_failed(
+            request, actor, target, attempted, REAUTH_FAILED
+        )
+    pool: Pool = request.state.db_pool
+    try:
+        async with pool.connection() as conn:
+            done = await service.set_user_status(
+                conn, actor.id, target, status, admin_password, ip=_client_ip(request)
+            )
+    except service.IdentityError as error:
+        return await _admin_action_failed(request, actor, target, attempted, error)
+    return await _admin_action_done(request, actor, target, done)
+
+
+async def admin_set_password(request: Request) -> Response:
+    actor = current_user(request)
+    if actor is None:
+        return RedirectResponse("/login", status_code=303)
+    target: uuid.UUID = request.path_params["user_id"]
+    form = await _checked_form(request)
+    password, admin_password = form.get("password"), form.get("admin_password")
+    attempted = "identity.password_set"
+    if not isinstance(password, str) or len(password) > MAX_PASSWORD_INPUT:
+        return await _admin_form_failed(
+            request, actor, target, attempted, WEAK_NEW_LOGIN
+        )
+    if not isinstance(admin_password, str) or len(admin_password) > MAX_PASSWORD_INPUT:
+        return await _admin_form_failed(
+            request, actor, target, attempted, REAUTH_FAILED
+        )
+    pool: Pool = request.state.db_pool
+    try:
+        async with pool.connection() as conn:
+            done = await service.admin_set_password(
+                conn, actor.id, target, password, admin_password, ip=_client_ip(request)
+            )
+    except service.UnknownUserError:
+        raise HTTPException(status_code=404) from None
+    except service.InvalidInputError:
+        return await _admin_form_failed(
+            request, actor, target, attempted, WEAK_NEW_LOGIN
+        )
+    except service.IdentityError as error:
+        return await _admin_action_failed(request, actor, target, attempted, error)
+    return await _admin_action_done(request, actor, target, done)
+
+
+async def admin_reset_mfa(request: Request) -> Response:
+    actor = current_user(request)
+    if actor is None:
+        return RedirectResponse("/login", status_code=303)
+    target: uuid.UUID = request.path_params["user_id"]
+    form = await _checked_form(request)
+    admin_password = form.get("admin_password")
+    attempted = "identity.mfa_reset"
+    if not isinstance(admin_password, str) or len(admin_password) > MAX_PASSWORD_INPUT:
+        return await _admin_form_failed(
+            request, actor, target, attempted, REAUTH_FAILED
+        )
+    pool: Pool = request.state.db_pool
+    try:
+        async with pool.connection() as conn:
+            done = await service.admin_reset_mfa(
+                conn, actor.id, target, admin_password, ip=_client_ip(request)
+            )
+    except service.IdentityError as error:
+        return await _admin_action_failed(request, actor, target, attempted, error)
+    return await _admin_action_done(request, actor, target, done)
+
+
+async def _admin_action_done(
+    request: Request, actor: CurrentUser, target: uuid.UUID, done: bool
+) -> Response:
+    if not done:
+        return await _user_page(request, actor, target, REAUTH_FAILED, 400)
+    return RedirectResponse(f"/admin/users/{target}", status_code=303)
+
+
+async def _admin_action_failed(
+    request: Request,
+    actor: CurrentUser,
+    target: uuid.UUID,
+    attempted: str,
+    error: service.IdentityError,
+) -> Response:
+    if isinstance(error, service.NotAllowedError):
+        return await _denied(request, actor, attempted, target)
+    if isinstance(error, service.TooManyAttemptsError):
+        message = TOO_MANY_ATTEMPTS.format(seconds=error.retry_after)
+        response = await _admin_form_failed(request, actor, target, attempted, message)
+        response.status_code = 429
+        response.headers["Retry-After"] = str(error.retry_after)
+        return response
+    if isinstance(error, service.UnknownUserError):
+        raise HTTPException(status_code=404)
+    raise error
+
+
+async def _admin_form_failed(
+    request: Request,
+    actor: CurrentUser,
+    target: uuid.UUID,
+    attempted: str,
+    message: str,
+) -> Response:
+    try:
+        return await _user_page(request, actor, target, message, 400)
+    except service.NotAllowedError:
+        return await _denied(request, actor, attempted, target)
+
+
+async def _create_failed(
+    request: Request, actor: CurrentUser, message: str, status_code: int
+) -> Response:
+    try:
+        return await _users_page(request, actor, message, status_code)
+    except service.NotAllowedError:
+        return await _denied(request, actor, "identity.user_created", None)
+
+
+async def _users_page(
+    request: Request,
+    actor: CurrentUser,
+    error: str | None = None,
+    status_code: int = 200,
+) -> Response:
+    pool: Pool = request.state.db_pool
+    async with pool.connection() as conn:
+        users = await service.list_users(conn, actor.id)
+    context = {"users": users, "error": error}
+    return _page(request, "admin_users.html", context, status_code=status_code)
+
+
+async def _user_page(
+    request: Request,
+    actor: CurrentUser,
+    target: uuid.UUID,
+    error: str | None = None,
+    status_code: int = 200,
+) -> Response:
+    pool: Pool = request.state.db_pool
+    async with pool.connection() as conn:
+        try:
+            user = await service.user_for_admin(conn, actor.id, target)
+        except service.UnknownUserError:
+            raise HTTPException(status_code=404) from None
+        has_mfa = await service.has_mfa(conn, user.id)
+    context = {
+        "user": user,
+        "has_mfa": has_mfa,
+        "is_self": user.id == actor.id,
+        "error": error,
+    }
+    return _page(request, "admin_user.html", context, status_code=status_code)
+
+
+async def _denied(
+    request: Request, actor: CurrentUser, attempted: str, target: uuid.UUID | None
+) -> NoReturn:
+    # A connection of its own: the refused action was rolled back.
+    pool: Pool = request.state.db_pool
+    async with pool.connection() as conn:
+        await service.record_denied(
+            conn, actor.id, attempted, target, ip=_client_ip(request)
+        )
+    raise HTTPException(status_code=403)
+
+
+def _parse_status(value: object) -> Status | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return Status(value)
+    except ValueError:
+        return None
+
+
 def _parse_uuid(value: object) -> uuid.UUID | None:
     if not isinstance(value, str) or len(value) > MAX_UUID_INPUT:
         return None
@@ -535,6 +798,12 @@ routes = [
     Route("/account/passkeys/options", passkey_options, methods=["POST"]),
     Route("/account/passkeys", passkey_add, methods=["POST"]),
     Route("/account/passkeys/remove", passkey_remove, methods=["POST"]),
+    Route("/admin/users", admin_users, methods=["GET"]),
+    Route("/admin/users", admin_create_user, methods=["POST"]),
+    Route("/admin/users/{user_id:uuid}", admin_user, methods=["GET"]),
+    Route("/admin/users/{user_id:uuid}/status", admin_set_status, methods=["POST"]),
+    Route("/admin/users/{user_id:uuid}/password", admin_set_password, methods=["POST"]),
+    Route("/admin/users/{user_id:uuid}/mfa-reset", admin_reset_mfa, methods=["POST"]),
     # Only this module's own files; StaticFiles refuses paths outside it.
     Mount(
         "/static/identity",

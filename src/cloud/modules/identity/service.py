@@ -88,6 +88,11 @@ class InvalidInputError(IdentityError):
     pass
 
 
+class UnknownUserError(InvalidInputError):
+    def __init__(self) -> None:
+        super().__init__("user does not exist")
+
+
 class ConflictError(IdentityError):
     pass
 
@@ -155,6 +160,132 @@ async def create_organization(
         conn, "identity.organization_created", actor_id, "organization", organization.id
     )
     return organization
+
+
+# --- managing accounts (platform admins) ------------------------------------
+#
+# The sensitive actions ask the admin's own password again, so a stolen
+# admin session alone cannot lock family members out or take their accounts
+# over. A wrong password returns False rather than raising, so the failure
+# is committed and counts for throttling, like every other password check.
+
+
+async def list_users(conn: Conn, actor_id: uuid.UUID) -> list[User]:
+    await _authorize_platform(conn, actor_id, PlatformPermission.USERS_MANAGE)
+    return await repo.list_users(conn)
+
+
+async def user_for_admin(conn: Conn, actor_id: uuid.UUID, user_id: uuid.UUID) -> User:
+    await _authorize_platform(conn, actor_id, PlatformPermission.USERS_MANAGE)
+    user = await repo.get_user(conn, user_id)
+    if user is None:
+        raise UnknownUserError
+    return user
+
+
+async def set_user_status(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    user_id: uuid.UUID,
+    status: Status,
+    admin_password: str,
+    *,
+    ip: IPv4Address | IPv6Address | None,
+) -> bool:
+    """Disable or enable an account; disabling ends all of its sessions."""
+    if not await _confirm_admin(conn, actor_id, user_id, admin_password, ip):
+        return False
+    await repo.set_user_status(conn, user_id, status)
+    if status is Status.DISABLED:
+        await repo.revoke_user_sessions(conn, user_id)
+    action = (
+        "identity.user_disabled"
+        if status is Status.DISABLED
+        else "identity.user_enabled"
+    )
+    await _audit(conn, action, actor_id, "user", user_id, ip=ip)
+    return True
+
+
+async def admin_set_password(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    user_id: uuid.UUID,
+    password: str,
+    admin_password: str,
+    *,
+    ip: IPv4Address | IPv6Address | None,
+) -> bool:
+    if not await _confirm_admin(conn, actor_id, user_id, admin_password, ip):
+        return False
+    await set_password(conn, actor_id, user_id, password)
+    return True
+
+
+async def admin_reset_mfa(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    user_id: uuid.UUID,
+    admin_password: str,
+    *,
+    ip: IPv4Address | IPv6Address | None,
+) -> bool:
+    if not await _confirm_admin(conn, actor_id, user_id, admin_password, ip):
+        return False
+    await reset_mfa(conn, actor_id, user_id)
+    return True
+
+
+async def record_denied(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    attempted: str,
+    target_id: uuid.UUID | None,
+    *,
+    ip: IPv4Address | IPv6Address | None,
+) -> None:
+    """Audit an admin action the actor's rights did not allow.
+
+    Use a connection of its own: the refused action itself is rolled back,
+    and an event recorded with it would be rolled back too.
+    """
+    await record(
+        conn,
+        AuditEvent(
+            action="identity.admin_denied",
+            outcome=Outcome.DENIED,
+            actor_id=actor_id,
+            target_type=None if target_id is None else "user",
+            target_id=None if target_id is None else str(target_id),
+            ip=ip,
+            details={"attempted": attempted},
+        ),
+    )
+
+
+async def _confirm_admin(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    user_id: uuid.UUID,
+    admin_password: str,
+    ip: IPv4Address | IPv6Address | None,
+) -> bool:
+    """Whether the actor may manage `user_id` and just typed their password.
+
+    Never on oneself: disabling or resetting one's own account could lock
+    the platform out, and a stolen session could strip the admin's factor.
+    """
+    actor = await _authorize_platform(conn, actor_id, PlatformPermission.USERS_MANAGE)
+    if actor.id == user_id:
+        raise NotAllowedError("not allowed")
+    if await repo.get_user(conn, user_id) is None:
+        raise UnknownUserError
+    digest = _username_digest(actor.username)
+    await _check_throttle(conn, digest, ip)
+    if not await _password_matches(conn, actor.id, admin_password):
+        await _record_failure(conn, digest, ip)
+        return False
+    return True
 
 
 # --- passwords ----------------------------------------------------------------
@@ -987,8 +1118,8 @@ async def remove_member(
 
 async def _authorize_platform(
     conn: Conn, actor_id: uuid.UUID, permission: PlatformPermission
-) -> None:
-    """The actor must be active and hold `permission` on the platform.
+) -> User:
+    """The actor, who must be active and hold `permission` on the platform.
 
     Read from the database on every call, never from what the caller says:
     a role taken away counts immediately.
@@ -1002,6 +1133,7 @@ async def _authorize_platform(
         )
     ):
         raise NotAllowedError("not allowed")
+    return actor
 
 
 def _authorize(

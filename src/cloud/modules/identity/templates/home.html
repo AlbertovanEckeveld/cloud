@@ -3,6 +3,7 @@
   <h1>Welkom, {{ user.display_name }}</h1>
   <p>Je bent ingelogd als <strong>{{ user.username }}</strong>.</p>
   <p><a href="/account/mfa">Tweestapsverificatie</a></p>
+  {% if user.is_platform_admin %}<p><a href="/admin/users">Gebruikers beheren</a></p>{% endif %}
   <form method="post" action="/logout">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button type="submit">Uitloggen</button>
