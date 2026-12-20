@@ -93,12 +93,15 @@ Modules: **Drive** (documenten), **Photos**, **Notes**, **Productivity**,
 Werk een fase pas uit als de vorige stabiel is. Fase 2 en 3 zijn richting,
 geen specificatie: maak er geen ontwerpkeuzes voor zonder overleg.
 
+## Genomen beslissingen
+
+- Offline-strategie: datamodel sync-klaar, offline per module
+  (`docs/adr/0002-offline-strategie.md`).
+
 ## Open beslissingen
 
 Nog niet besloten. Leg elke keuze vast in `docs/adr/` en werk dit lijstje bij.
 
-- Offline-eis tegenover web-first in fase 1: welke sync-strategie (bijvoorbeeld
-  local-first met conflictafhandeling) en voor welke modules?
 - Wachtwoordmanager: Vaultwarden integreren (via SSO/koppeling of met api wel volledig integreren)
 - Gezinschat en -agenda: zelf bouwen en koppelen CalDAV 
 - Voor samenwerken in documenten Collabora Online
