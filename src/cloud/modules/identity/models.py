@@ -35,6 +35,14 @@ class Organization:
 
 
 @dataclass(frozen=True, slots=True)
+class Membership:
+    """One organization a user belongs to, and their role there."""
+
+    organization: Organization
+    role: Role
+
+
+@dataclass(frozen=True, slots=True)
 class TotpCredential:
     secret_ciphertext: bytes
     confirmed: bool

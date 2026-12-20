@@ -76,6 +76,13 @@ WEAK_NEW_LOGIN = (
     " makkelijk te raden."
 )
 INVALID_STATUS = "Kies actief of uitgeschakeld."
+MAX_SLUG_INPUT = 100
+ORGANIZATION_NOT_CREATED = (
+    "De organisatie is niet aangemaakt. Korte naam: 2-40 tekens (a-z, 0-9 of"
+    " '-'); naam: 1-100 tekens."
+)
+SLUG_TAKEN = "Deze korte naam bestaat al."
+NO_SUCH_USER = "Er is geen gebruiker met deze naam."
 
 
 async def home(request: Request) -> Response:
@@ -567,6 +574,85 @@ async def admin_reset_mfa(request: Request) -> Response:
     return await _admin_action_done(request, actor, target, done)
 
 
+async def admin_organizations(request: Request) -> Response:
+    actor = current_user(request)
+    if actor is None:
+        return RedirectResponse("/login", status_code=303)
+    try:
+        return await _organizations_admin_page(request, actor)
+    except service.NotAllowedError:
+        return await _denied(request, actor, "identity.organizations_listed", None)
+
+
+async def admin_create_organization(request: Request) -> Response:
+    actor = current_user(request)
+    if actor is None:
+        return RedirectResponse("/login", status_code=303)
+    form = await _checked_form(request)
+    slug, name = form.get("slug"), form.get("name")
+    owner = form.get("owner_username")
+    if (
+        not isinstance(slug, str)
+        or not isinstance(name, str)
+        or not isinstance(owner, str)
+        or len(slug) > MAX_SLUG_INPUT
+        or len(name) > MAX_NAME_INPUT
+        or len(owner) > MAX_USERNAME_INPUT
+    ):
+        return await _organization_not_created(
+            request, actor, ORGANIZATION_NOT_CREATED, 400
+        )
+    pool: Pool = request.state.db_pool
+    try:
+        async with pool.connection() as conn:
+            await service.create_organization_with_owner(
+                conn, actor.id, slug=slug, name=name, owner_username=owner
+            )
+    except service.NotAllowedError:
+        return await _denied(request, actor, "identity.organization_created", None)
+    except service.ConflictError:
+        return await _organization_not_created(request, actor, SLUG_TAKEN, 409)
+    except service.UnknownUserError:
+        return await _organization_not_created(request, actor, NO_SUCH_USER, 400)
+    except service.InvalidInputError:
+        return await _organization_not_created(
+            request, actor, ORGANIZATION_NOT_CREATED, 400
+        )
+    return RedirectResponse("/admin/organizations", status_code=303)
+
+
+async def organizations(request: Request) -> Response:
+    user = current_user(request)
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    pool: Pool = request.state.db_pool
+    async with pool.connection() as conn:
+        memberships = await service.my_organizations(conn, user.id)
+    return _page(request, "organizations.html", {"memberships": memberships})
+
+
+async def _organization_not_created(
+    request: Request, actor: CurrentUser, message: str, status_code: int
+) -> Response:
+    try:
+        return await _organizations_admin_page(request, actor, message, status_code)
+    except service.NotAllowedError:
+        return await _denied(request, actor, "identity.organization_created", None)
+
+
+async def _organizations_admin_page(
+    request: Request,
+    actor: CurrentUser,
+    error: str | None = None,
+    status_code: int = 200,
+) -> Response:
+    pool: Pool = request.state.db_pool
+    async with pool.connection() as conn:
+        found = await service.list_organizations(conn, actor.id)
+    context = {"organizations": found, "error": error}
+    return _page(request, "admin_organizations.html", context, status_code=status_code)
+
+
 async def _admin_action_done(
     request: Request, actor: CurrentUser, target: uuid.UUID, done: bool
 ) -> Response:
@@ -799,6 +885,9 @@ routes = [
     Route("/account/passkeys", passkey_add, methods=["POST"]),
     Route("/account/passkeys/remove", passkey_remove, methods=["POST"]),
     Route("/admin/users", admin_users, methods=["GET"]),
+    Route("/admin/organizations", admin_organizations, methods=["GET"]),
+    Route("/admin/organizations", admin_create_organization, methods=["POST"]),
+    Route("/organizations", organizations, methods=["GET"]),
     Route("/admin/users", admin_create_user, methods=["POST"]),
     Route("/admin/users/{user_id:uuid}", admin_user, methods=["GET"]),
     Route("/admin/users/{user_id:uuid}/status", admin_set_status, methods=["POST"]),

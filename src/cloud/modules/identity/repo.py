@@ -8,6 +8,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 
 from cloud.modules.identity.models import (
+    Membership,
     Organization,
     Passkey,
     PasskeyCredential,
@@ -110,6 +111,30 @@ async def insert_organization(conn: Conn, organization: Organization) -> None:
         " VALUES (%s, %s, %s, now(), now())",
         [organization.id, organization.slug, organization.name],
     )
+
+
+async def list_organizations(conn: Conn) -> list[Organization]:
+    cursor = await conn.execute(
+        "SELECT id, slug, name FROM organizations ORDER BY slug"
+    )
+    return [
+        Organization(id=r[0], slug=r[1], name=r[2]) for r in await cursor.fetchall()
+    ]
+
+
+async def list_memberships(conn: Conn, user_id: uuid.UUID) -> list[Membership]:
+    cursor = await conn.execute(
+        "SELECT o.id, o.slug, o.name, m.role FROM organization_memberships m"
+        " JOIN organizations o ON o.id = m.organization_id"
+        " WHERE m.user_id = %s ORDER BY o.slug",
+        [user_id],
+    )
+    return [
+        Membership(
+            organization=Organization(id=r[0], slug=r[1], name=r[2]), role=Role(r[3])
+        )
+        for r in await cursor.fetchall()
+    ]
 
 
 async def lock_organization(conn: Conn, organization_id: uuid.UUID) -> bool:

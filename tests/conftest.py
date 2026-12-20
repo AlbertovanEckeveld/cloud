@@ -1,5 +1,6 @@
 import logging
 import os
+import secrets
 import uuid
 from collections.abc import AsyncIterator, Iterator, Mapping
 from pathlib import Path
@@ -129,3 +130,26 @@ async def username(migrated_database: Secret) -> str:
         )
         await conn.commit()
     return name
+
+
+@pytest_asyncio.fixture
+async def admin_with_mfa(migrated_database: Secret) -> AsyncIterator[str]:
+    """A committed platform admin with a passkey (so not held at MFA setup),
+    removed afterwards: the create-admin tests need a database without one."""
+    name = f"a{uuid.uuid4().hex[:12]}"
+    url = migrated_database.reveal()
+    async with await AsyncConnection.connect(url) as conn:
+        user = await seed_user(conn, name, platform_admin=True)
+        await repo.set_password_hash(
+            conn, user.id, await passwords.hash_password(PASSWORD)
+        )
+        await repo.insert_passkey(
+            conn, user.id, "Laptop", secrets.token_bytes(16), b"key", 0
+        )
+        await conn.commit()
+    try:
+        yield name
+    finally:
+        async with await AsyncConnection.connect(url) as conn:
+            await conn.execute("DELETE FROM users WHERE id = %s", [user.id])
+            await conn.commit()

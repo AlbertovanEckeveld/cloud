@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% from "_roles.html" import role_name %}
+{% block title %}Mijn organisaties{% endblock %}
+{% block content %}
+  <h1>Mijn organisaties</h1>
+  <p><a href="/">Terug</a></p>
+  {% if memberships %}
+    <ul>
+      {% for m in memberships %}
+        <li>{{ m.organization.name }} ({{ m.organization.slug }}): {{ role_name(m.role) }}</li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p>Je bent nog geen lid van een organisatie.</p>
+  {% endif %}
+{% endblock %}

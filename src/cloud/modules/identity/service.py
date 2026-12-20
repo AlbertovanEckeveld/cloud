@@ -26,7 +26,14 @@ from psycopg.rows import TupleRow
 from cloud.core.audit import AuditEvent, Outcome, record
 from cloud.core.config import Secret
 from cloud.modules.identity import passkeys, passwords, recovery, repo, totp
-from cloud.modules.identity.models import Organization, Passkey, Role, Status, User
+from cloud.modules.identity.models import (
+    Membership,
+    Organization,
+    Passkey,
+    Role,
+    Status,
+    User,
+)
 from cloud.modules.identity.permissions import (
     OrganizationPermission,
     PlatformPermission,
@@ -286,6 +293,39 @@ async def _confirm_admin(
         await _record_failure(conn, digest, ip)
         return False
     return True
+
+
+async def create_organization_with_owner(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    *,
+    slug: str,
+    name: str,
+    owner_username: str,
+) -> Organization:
+    """For the admin pages, where the owner is typed as a username."""
+    # Authorized before the lookup: otherwise the answer would tell anyone
+    # which usernames exist.
+    await _authorize_platform(conn, actor_id, PlatformPermission.ORGANIZATIONS_CREATE)
+    owner = await repo.get_user_by_username(
+        conn, owner_username.lower()[:MAX_TOKEN_LENGTH]
+    )
+    if owner is None:
+        raise UnknownUserError
+    return await create_organization(
+        conn, actor_id, slug=slug, name=name, owner_id=owner.id
+    )
+
+
+async def list_organizations(conn: Conn, actor_id: uuid.UUID) -> list[Organization]:
+    # Whoever creates organizations must see which exist (and which slugs
+    # are taken); nobody else sees organizations they are not in.
+    await _authorize_platform(conn, actor_id, PlatformPermission.ORGANIZATIONS_CREATE)
+    return await repo.list_organizations(conn)
+
+
+async def my_organizations(conn: Conn, user_id: uuid.UUID) -> list[Membership]:
+    return await repo.list_memberships(conn, user_id)
 
 
 # --- passwords ----------------------------------------------------------------
