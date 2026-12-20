@@ -10,14 +10,11 @@ from starlette.types import Receive, Scope, Send
 
 from asgi_support import call
 from cloud.app import create_app
-from cloud.core.config import Config, Environment, Secret
+from cloud.core.config import Secret
 from cloud.core.errors import ErrorMiddleware, http_exception_handler
+from config_support import make_config
 
-PRODUCTION = Config(
-    environment=Environment.PRODUCTION,
-    debug=False,
-    database_url=Secret("postgresql://u:p@db.invalid/app"),
-)
+PRODUCTION = make_config(Secret("postgresql://u:p@db.invalid/app"))
 INTERNAL = "s3cr3t internal detail"
 
 

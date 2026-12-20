@@ -10,6 +10,7 @@ import hashlib
 import math
 import re
 import secrets
+import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -22,7 +23,8 @@ from psycopg.errors import UniqueViolation
 from psycopg.rows import TupleRow
 
 from cloud.core.audit import AuditEvent, Outcome, record
-from cloud.modules.identity import passwords, repo
+from cloud.core.config import Secret
+from cloud.modules.identity import passwords, recovery, repo, totp
 from cloud.modules.identity.models import Organization, Role, Status, User
 
 type Conn = AsyncConnection[TupleRow]
@@ -41,6 +43,9 @@ SESSION_IDLE_TIMEOUT = timedelta(hours=24)
 SESSION_TOUCH_INTERVAL = timedelta(minutes=5)
 MAX_TOKEN_LENGTH = 100
 MAX_USER_AGENT_LENGTH = 200
+# Time to type the code from the app; after that, start again with the
+# password.
+CHALLENGE_LIFETIME = timedelta(minutes=5)
 
 # Login throttling. Within the window, this many failures are free; after
 # that each further attempt must wait twice as long as the one before
@@ -76,6 +81,13 @@ class InvalidInputError(IdentityError):
 
 class ConflictError(IdentityError):
     pass
+
+
+class ChallengeExpiredError(IdentityError):
+    """The step after the password is unknown, used or expired: start over."""
+
+    def __init__(self) -> None:
+        super().__init__("log in again")
 
 
 class TooManyAttemptsError(IdentityError):
@@ -243,6 +255,13 @@ class LoginResult:
     token: str  # for the cookie only: never log or store it
 
 
+@dataclass(frozen=True, slots=True)
+class MfaChallenge:
+    """Password correct, second factor still needed: no session yet."""
+
+    challenge_token: str  # for the __Host-mfa cookie only: never log it
+
+
 async def login(
     conn: Conn,
     username: str,
@@ -251,8 +270,8 @@ async def login(
     ip: IPv4Address | IPv6Address | None,
     user_agent: str,
     previous_token: str | None = None,
-) -> LoginResult | None:
-    """Check the password and start a new session; None if login fails.
+) -> LoginResult | MfaChallenge | None:
+    """Check the password; a session, a challenge for the code, or None.
 
     Always a new session, and `previous_token` (a session the browser had
     before) is revoked: a session id known before login, for example one
@@ -265,13 +284,97 @@ async def login(
     await _check_throttle(conn, digest, ip)
     user = await verify_password(conn, username, password)
     if user is None:
-        await repo.purge_login_failures(conn, THROTTLE_WINDOW)
-        await repo.insert_login_failure(conn, digest, ip)
+        await _record_failure(conn, digest, ip)
         await _audit_failed_login(conn, username, ip)
         return None
-    await repo.delete_login_failures(conn, digest)
     if previous_token is not None:
         await repo.revoke_session(conn, _hash_token(previous_token))
+    if await has_totp(conn, user.id):
+        # Failures are not reset yet: with only the password, someone could
+        # otherwise reset the count of wrong codes as often as they like.
+        await repo.purge_challenges(conn)
+        token = secrets.token_urlsafe(32)
+        await repo.insert_challenge(
+            conn, user.id, _hash_token(token), CHALLENGE_LIFETIME
+        )
+        return MfaChallenge(challenge_token=token)
+    await repo.delete_login_failures(conn, digest)
+    return await _start_session(conn, user, ip, user_agent, {})
+
+
+async def complete_mfa(
+    conn: Conn,
+    key: Secret,
+    challenge_token: str,
+    code: str,
+    *,
+    ip: IPv4Address | IPv6Address | None,
+    user_agent: str,
+) -> LoginResult | None:
+    """Check the TOTP code for a challenge; the session, or None if wrong.
+
+    Raises ChallengeExpiredError when the challenge cannot be used (unknown,
+    used, expired, or the user disabled since), and TooManyAttemptsError
+    like login(). Wrong codes count as failed logins for the username.
+    """
+    if not challenge_token or len(challenge_token) > MAX_TOKEN_LENGTH:
+        raise ChallengeExpiredError
+    token_hash = _hash_token(challenge_token)
+    user_id = await repo.find_challenge(conn, token_hash)
+    user = None if user_id is None else await repo.get_user(conn, user_id)
+    if user is None or user.status is not Status.ACTIVE:
+        raise ChallengeExpiredError
+    digest = _username_digest(user.username)
+    await _check_throttle(conn, digest, ip)
+    found = await repo.get_totp(conn, user.id)
+    if found is None or not found.confirmed:
+        raise ChallengeExpiredError  # MFA was reset in the meantime
+    method = await _second_factor(conn, key, user.id, found.secret_ciphertext, code)
+    if method is None:
+        await _record_failure(conn, digest, ip)
+        await record(
+            conn,
+            AuditEvent(
+                action="identity.mfa_failed",
+                outcome=Outcome.FAILURE,
+                target_type="user",
+                target_id=str(user.id),
+                ip=ip,
+            ),
+        )
+        return None
+    if not await repo.use_challenge(conn, token_hash):
+        raise ChallengeExpiredError  # used by a parallel request
+    await repo.delete_login_failures(conn, digest)
+    return await _start_session(conn, user, ip, user_agent, {"mfa": method})
+
+
+async def _second_factor(
+    conn: Conn, key: Secret, user_id: uuid.UUID, ciphertext: bytes, code: str
+) -> str | None:
+    """Which factor `code` proves ("totp" or "recovery_code"), or None.
+
+    Either way the code is used up in one statement: no code works twice.
+    """
+    if totp.CODE.fullmatch(code.replace(" ", "")):
+        secret = totp.decrypt(key, user_id, ciphertext)
+        step = totp.matching_step(secret, code, time.time())
+        if step is not None and await repo.use_totp_step(conn, user_id, step):
+            return "totp"
+        return None
+    code_hash = recovery.digest(code)
+    if code_hash is not None and await repo.use_recovery_code(conn, user_id, code_hash):
+        return "recovery_code"
+    return None
+
+
+async def _start_session(
+    conn: Conn,
+    user: User,
+    ip: IPv4Address | IPv6Address | None,
+    user_agent: str,
+    details: dict[str, str],
+) -> LoginResult:
     token = secrets.token_urlsafe(32)
     await repo.insert_session(
         conn,
@@ -281,8 +384,15 @@ async def login(
         user_agent[:MAX_USER_AGENT_LENGTH],
         SESSION_LIFETIME,
     )
-    await _audit(conn, "identity.login", user.id, "user", user.id, ip=ip)
+    await _audit(conn, "identity.login", user.id, "user", user.id, details, ip=ip)
     return LoginResult(user=user, token=token)
+
+
+async def _record_failure(
+    conn: Conn, digest: bytes, ip: IPv4Address | IPv6Address | None
+) -> None:
+    await repo.purge_login_failures(conn, THROTTLE_WINDOW)
+    await repo.insert_login_failure(conn, digest, ip)
 
 
 async def resolve_session(conn: Conn, token: str) -> User | None:
@@ -361,6 +471,173 @@ async def _audit_failed_login(
         ip=ip,
     )
     await record(conn, event)
+
+
+# --- two-step verification: TOTP (only for the user themselves) -------------
+
+
+@dataclass(frozen=True, slots=True)
+class TotpEnrollment:
+    secret: str  # shown once, for the authenticator app: never log or store it
+    uri: str
+
+
+async def begin_totp(conn: Conn, key: Secret, user_id: uuid.UUID) -> TotpEnrollment:
+    """A fresh, not yet active secret; replaces an earlier unconfirmed one.
+
+    An active secret is never replaced here: changing the factor must go
+    through disabling it, with its own checks.
+    """
+    user = await repo.get_user(conn, user_id)
+    if user is None:
+        raise NotAllowedError("not allowed")
+    secret = totp.new_secret()
+    if not await repo.set_pending_totp(
+        conn, user_id, totp.encrypt(key, user_id, secret)
+    ):
+        raise ConflictError("two-step verification is already set up")
+    return TotpEnrollment(secret=secret, uri=totp.enrollment_uri(secret, user.username))
+
+
+async def confirm_totp(
+    conn: Conn, key: Secret, user_id: uuid.UUID, code: str
+) -> list[str]:
+    """Activate the pending secret, if `code` proves the app has it.
+
+    Returns the new recovery codes: show them once, never store or log them.
+    """
+    found = await repo.get_totp(conn, user_id)
+    if found is None or found.confirmed:
+        raise InvalidInputError("start setting up two-step verification first")
+    secret = totp.decrypt(key, user_id, found.secret_ciphertext)
+    step = totp.matching_step(secret, code, time.time())
+    if step is None:
+        raise InvalidInputError("the code is not correct")
+    if not await repo.confirm_totp(conn, user_id, step):
+        # Confirmed by a parallel request in the meantime.
+        raise InvalidInputError("start setting up two-step verification first")
+    await _audit(conn, "identity.mfa_enabled", user_id, "user", user_id)
+    return await _issue_recovery_codes(conn, user_id)
+
+
+async def regenerate_recovery_codes(
+    conn: Conn,
+    user_id: uuid.UUID,
+    password: str,
+    *,
+    ip: IPv4Address | IPv6Address | None,
+) -> list[str] | None:
+    """New recovery codes (the old ones stop working); None if the password
+    is wrong. The password is asked again, so a stolen session alone cannot
+    issue codes. None rather than an error, so the failure is committed."""
+    user = await repo.get_user(conn, user_id)
+    if user is None:
+        raise NotAllowedError("not allowed")
+    if not await has_totp(conn, user_id):
+        raise InvalidInputError("turn on two-step verification first")
+    digest = _username_digest(user.username)
+    await _check_throttle(conn, digest, ip)
+    stored = await repo.get_password_hash(conn, user_id)
+    if stored is None or not await passwords.verify_password(stored, password):
+        await _record_failure(conn, digest, ip)
+        return None
+    return await _issue_recovery_codes(conn, user_id)
+
+
+async def disable_totp(
+    conn: Conn,
+    key: Secret,
+    user_id: uuid.UUID,
+    password: str,
+    code: str,
+    *,
+    ip: IPv4Address | IPv6Address | None,
+) -> bool:
+    """Turn two-step verification off; False if password or code is wrong.
+
+    Both are asked, so a stolen session alone cannot remove the factor. The
+    code may be a recovery code (phone lost, still logged in). False rather
+    than an error, so the failure is committed and counts for throttling.
+    """
+    user = await repo.get_user(conn, user_id)
+    if user is None:
+        raise NotAllowedError("not allowed")
+    found = await repo.get_totp(conn, user_id)
+    if found is None or not found.confirmed:
+        raise InvalidInputError("two-step verification is not turned on")
+    digest = _username_digest(user.username)
+    await _check_throttle(conn, digest, ip)
+    stored = await repo.get_password_hash(conn, user_id)
+    password_ok = stored is not None and await passwords.verify_password(
+        stored, password
+    )
+    # The code is only checked (and used up) once the password is right.
+    method = (
+        await _second_factor(conn, key, user_id, found.secret_ciphertext, code)
+        if password_ok
+        else None
+    )
+    if method is None:
+        await _record_failure(conn, digest, ip)
+        return False
+    await repo.delete_mfa(conn, user_id)
+    await _audit(conn, "identity.mfa_disabled", user_id, "user", user_id)
+    return True
+
+
+async def reset_mfa(conn: Conn, actor_id: uuid.UUID | None, user_id: uuid.UUID) -> None:
+    """Remove someone's second factors and log them out everywhere.
+
+    For a lost phone without recovery codes. `actor_id` must be a platform
+    admin other than the user; None means the server's operator (the
+    reset-mfa command), who already has full access to the database.
+    """
+    if actor_id is not None:
+        await _require_platform_admin(conn, actor_id)
+        if actor_id == user_id:
+            # Otherwise a stolen admin session could strip the admin's own
+            # factor; an admin's own reset goes through the operator.
+            raise NotAllowedError("not allowed")
+    if await repo.get_user(conn, user_id) is None:
+        raise InvalidInputError("user does not exist")
+    await repo.delete_mfa(conn, user_id)
+    # Whoever has the lost phone may also have a session on it.
+    await repo.revoke_user_sessions(conn, user_id)
+    await _audit(conn, "identity.mfa_reset", actor_id, "user", user_id)
+
+
+async def find_user(conn: Conn, username: str) -> User | None:
+    """For operator commands; not for the web, where it would leak who exists."""
+    return await repo.get_user_by_username(conn, username.lower())
+
+
+async def recovery_codes_left(conn: Conn, user_id: uuid.UUID) -> int:
+    return await repo.count_unused_recovery_codes(conn, user_id)
+
+
+async def _issue_recovery_codes(conn: Conn, user_id: uuid.UUID) -> list[str]:
+    codes = recovery.new_codes()
+    hashes = [recovery.digest(code) for code in codes]
+    await repo.replace_recovery_codes(conn, user_id, [h for h in hashes if h])
+    await _audit(conn, "identity.recovery_codes_created", user_id, "user", user_id)
+    return codes
+
+
+async def pending_totp(
+    conn: Conn, key: Secret, user_id: uuid.UUID
+) -> TotpEnrollment | None:
+    """The unconfirmed secret again (after a typo), never an active one."""
+    found = await repo.get_totp(conn, user_id)
+    user = await repo.get_user(conn, user_id)
+    if found is None or found.confirmed or user is None:
+        return None
+    secret = totp.decrypt(key, user_id, found.secret_ciphertext)
+    return TotpEnrollment(secret=secret, uri=totp.enrollment_uri(secret, user.username))
+
+
+async def has_totp(conn: Conn, user_id: uuid.UUID) -> bool:
+    found = await repo.get_totp(conn, user_id)
+    return found is not None and found.confirmed
 
 
 # --- memberships (organization owners and admins) -------------------------

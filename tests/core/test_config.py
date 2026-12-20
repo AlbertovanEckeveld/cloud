@@ -1,15 +1,30 @@
+import base64
+import secrets
+
 import pytest
 
-from cloud.core.config import Config, ConfigError, Environment, Secret, load_config
+from cloud.core.config import (
+    Config,
+    ConfigError,
+    Environment,
+    Secret,
+    load_config,
+    load_database_url,
+)
 
 DB_URL = "postgresql://user:pw-not-real@db.invalid:5432/app"
-# DATABASE_URL has no safe default, so every valid config needs one.
-REQUIRED = {"DATABASE_URL": DB_URL}
+# Random per run: no key, not even a test one, is written in the code.
+MFA_KEY = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
+# These have no safe default, so every valid config needs them.
+REQUIRED = {"DATABASE_URL": DB_URL, "CLOUD_MFA_KEY": MFA_KEY}
 
 
 def test_defaults_are_production_without_debug() -> None:
     assert load_config(REQUIRED) == Config(
-        environment=Environment.PRODUCTION, debug=False, database_url=Secret(DB_URL)
+        environment=Environment.PRODUCTION,
+        debug=False,
+        database_url=Secret(DB_URL),
+        mfa_key=Secret(MFA_KEY),
     )
 
 
@@ -59,10 +74,34 @@ def test_rejects_malformed_database_url(value: str) -> None:
 def test_accepts_short_postgres_scheme() -> None:
     url = "postgres://u:p@db.invalid/app"
 
-    assert load_config({"DATABASE_URL": url}).database_url.reveal() == url
+    assert load_config(REQUIRED | {"DATABASE_URL": url}).database_url.reveal() == url
 
 
-@pytest.mark.parametrize("name", ["CLOUD_ENV", "DATABASE_URL"])
+def test_database_url_alone_needs_no_mfa_key() -> None:
+    # Migrations and create-admin read only this: least privilege.
+    assert load_database_url({"DATABASE_URL": DB_URL}).reveal() == DB_URL
+
+
+def test_requires_mfa_key() -> None:
+    with pytest.raises(ConfigError, match="CLOUD_MFA_KEY"):
+        load_config({"DATABASE_URL": DB_URL})
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "not base64 at all!",
+        base64.urlsafe_b64encode(secrets.token_bytes(16)).decode(),  # too short
+        base64.urlsafe_b64encode(secrets.token_bytes(64)).decode(),  # too long
+    ],
+)
+def test_rejects_an_mfa_key_that_is_not_32_bytes(value: str) -> None:
+    with pytest.raises(ConfigError, match="CLOUD_MFA_KEY"):
+        load_config(REQUIRED | {"CLOUD_MFA_KEY": value})
+
+
+@pytest.mark.parametrize("name", ["CLOUD_ENV", "DATABASE_URL", "CLOUD_MFA_KEY"])
 def test_error_message_does_not_echo_the_value(name: str) -> None:
     # A misplaced secret could end up in a variable; errors must not leak it.
     leaked = "s3cr3t-value-should-not-appear"
@@ -79,6 +118,7 @@ def test_config_repr_hides_the_database_password() -> None:
 
     assert "pw-not-real" not in repr(config)
     assert "pw-not-real" not in str(config)
+    assert MFA_KEY not in repr(config)
 
 
 def test_secret_hides_its_value_until_revealed() -> None:

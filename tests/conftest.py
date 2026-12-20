@@ -1,6 +1,7 @@
 import logging
 import os
-from collections.abc import AsyncIterator, Iterator
+import uuid
+from collections.abc import AsyncIterator, Iterator, Mapping
 from pathlib import Path
 
 import psycopg
@@ -8,11 +9,17 @@ import pytest
 import pytest_asyncio
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
+from starlette.applications import Starlette
 
-from cloud.core.config import Secret
+from cloud.app import create_app
+from cloud.core.config import Environment, Secret
 from cloud.core.db import Pool, create_pool, open_pool
 from cloud.core.migrations import main as run_migrations
+from cloud.modules.identity import passwords, repo
+from config_support import make_config
 from db_support import UnsafeTestDatabaseError, load_test_database_url
+from identity_support import seed_user
+from web_support import PASSWORD, Client
 
 MIGRATIONS_DIR = Path(__file__).parent.parent / "migrations"
 
@@ -85,3 +92,40 @@ def restore_logging() -> Iterator[None]:
         logger.setLevel(level)
         logger.propagate = propagate
         logger.disabled = disabled
+
+
+# --- the real app, with committed data (for HTTP tests) ------------------
+
+
+@pytest_asyncio.fixture
+async def app_state(
+    migrated_database: Secret,
+) -> AsyncIterator[tuple[Starlette, Mapping[str, object]]]:
+    config = make_config(migrated_database, environment=Environment.DEVELOPMENT)
+    # Every test here logs in from 127.0.0.1 and commits; without a clean
+    # table, earlier tests (or runs) would throttle the later ones.
+    async with await AsyncConnection.connect(migrated_database.reveal()) as conn:
+        await conn.execute("DELETE FROM login_failures")
+        await conn.commit()
+    app = create_app(config)
+    async with app.router.lifespan_context(app) as state:
+        assert state is not None
+        yield app, state
+
+
+@pytest.fixture
+def client(app_state: tuple[Starlette, Mapping[str, object]]) -> Client:
+    return Client(*app_state)
+
+
+@pytest_asyncio.fixture
+async def username(migrated_database: Secret) -> str:
+    """A committed user with a password: the app uses its own connections."""
+    name = f"u{uuid.uuid4().hex[:12]}"
+    async with await AsyncConnection.connect(migrated_database.reveal()) as conn:
+        user = await seed_user(conn, name)
+        await repo.set_password_hash(
+            conn, user.id, await passwords.hash_password(PASSWORD)
+        )
+        await conn.commit()
+    return name

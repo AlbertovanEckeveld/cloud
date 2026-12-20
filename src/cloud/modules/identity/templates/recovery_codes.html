@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Herstelcodes{% endblock %}
+{% block content %}
+  <h1>Je herstelcodes</h1>
+  <p>Ben je je telefoon kwijt? Dan kun je met één van deze codes inloggen in
+    plaats van met de code uit de app. Elke code werkt één keer.</p>
+  <p><strong>Bewaar ze nu op een veilige plek</strong> (bijvoorbeeld in je
+    wachtwoordmanager of op papier). Je ziet ze hierna niet meer.</p>
+  <ul>
+    {% for code in codes %}<li><code>{{ code }}</code></li>
+    {% endfor %}
+  </ul>
+  <p><a href="/account/mfa">Ik heb ze bewaard</a></p>
+{% endblock %}

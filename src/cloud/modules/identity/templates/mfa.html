@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Tweestapsverificatie{% endblock %}
+{% block content %}
+  <h1>Tweestapsverificatie</h1>
+  {% if required %}<p role="alert">Als beheerder moet je tweestapsverificatie
+    instellen voordat je verder kunt.</p>{% endif %}
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  {% if active %}
+    <p>Tweestapsverificatie staat aan.</p>
+    <p>Je hebt nog {{ codes_left }} herstelcodes.</p>
+    <h2>Nieuwe herstelcodes</h2>
+    <p>De oude codes werken daarna niet meer.</p>
+    <form method="post" action="/account/mfa/recovery-codes">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <p>
+        <label for="password">Je wachtwoord</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" maxlength="256" required>
+      </p>
+      <button type="submit">Nieuwe codes maken</button>
+    </form>
+    <h2>Uitzetten</h2>
+    <form method="post" action="/account/mfa/disable">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <p>
+        <label for="disable-password">Je wachtwoord</label>
+        <input id="disable-password" name="password" type="password" autocomplete="current-password" maxlength="256" required>
+      </p>
+      <p>
+        <label for="disable-code">Code uit de app of een herstelcode</label>
+        <input id="disable-code" name="code" autocomplete="one-time-code" maxlength="24" required>
+      </p>
+      <button type="submit">Tweestapsverificatie uitzetten</button>
+    </form>
+  {% else %}
+    <p>Tweestapsverificatie staat uit. Met een authenticator-app op je telefoon
+      is je account ook veilig als iemand je wachtwoord kent.</p>
+    <form method="post" action="/account/mfa/setup">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit">Instellen</button>
+    </form>
+  {% endif %}
+  <p><a href="/">Terug</a></p>
+{% endblock %}

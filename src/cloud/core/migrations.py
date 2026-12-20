@@ -19,7 +19,7 @@ import psycopg
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 
-from cloud.core.config import ConfigError, load_config
+from cloud.core.config import ConfigError, load_database_url
 
 FILE_NAME = re.compile(r"(?P<version>\d{3})_[a-z0-9_]+\.sql")
 # Arbitrary fixed key: every runner takes this PostgreSQL advisory lock, so two
@@ -122,7 +122,7 @@ def main(directory: Path, environ: Mapping[str, str]) -> int:
     # Errors are reported as one line: tracebacks may show local values, and
     # the operator needs the reason, not the stack.
     try:
-        database_url = load_config(environ).database_url
+        database_url = load_database_url(environ)
         migrations = discover(directory)
         applied = asyncio.run(_run(database_url.reveal(), migrations))
     except (ConfigError, MigrationError, psycopg.Error) as error:

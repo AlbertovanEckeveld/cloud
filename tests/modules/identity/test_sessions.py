@@ -36,7 +36,7 @@ async def login(conn: Conn, previous_token: str | None = None) -> str:
         user_agent="pytest",
         previous_token=previous_token,
     )
-    assert result is not None
+    assert isinstance(result, service.LoginResult)
     return result.token
 
 

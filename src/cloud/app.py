@@ -13,7 +13,7 @@ from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 
 from cloud.core.auth import AuthMiddleware, CurrentUser
-from cloud.core.config import Config, load_config
+from cloud.core.config import Config, Secret, load_config
 from cloud.core.csrf import OriginCheckMiddleware
 from cloud.core.db import Pool, create_pool, open_pool
 from cloud.core.errors import ErrorMiddleware, http_exception_handler
@@ -32,6 +32,7 @@ class AppState(TypedDict):
     """Shared resources, available to requests as `request.state`."""
 
     db_pool: Pool
+    mfa_key: Secret
 
 
 async def healthz(request: Request) -> PlainTextResponse:
@@ -44,6 +45,11 @@ async def resolve_user(pool: Pool, token: str) -> CurrentUser | None:
     """Adapter for core.auth, which may not import the identity module."""
     async with pool.connection() as conn:
         user = await identity.resolve_session(conn, token)
+        # MFA is required for platform admins (docs/adr/0003): until it is
+        # set up, their session only opens the setup pages.
+        needs_mfa_setup = user is not None and (
+            user.is_platform_admin and not await identity.has_totp(conn, user.id)
+        )
     if user is None:
         return None
     return CurrentUser(
@@ -51,6 +57,7 @@ async def resolve_user(pool: Pool, token: str) -> CurrentUser | None:
         username=user.username,
         display_name=user.display_name,
         is_platform_admin=user.is_platform_admin,
+        needs_mfa_setup=needs_mfa_setup,
     )
 
 
@@ -61,7 +68,7 @@ def create_app(config: Config) -> Starlette:
         try:
             await open_pool(pool)
             await passwords.prewarm()
-            yield {"db_pool": pool}
+            yield {"db_pool": pool, "mfa_key": config.mfa_key}
         finally:
             await pool.close()
 
@@ -78,7 +85,12 @@ def create_app(config: Config) -> Starlette:
             Middleware(ErrorMiddleware),
             Middleware(SecurityHeadersMiddleware),
             Middleware(OriginCheckMiddleware),
-            Middleware(AuthMiddleware, resolve=resolve_user),
+            Middleware(
+                AuthMiddleware,
+                resolve=resolve_user,
+                setup_url=identity_routes.MFA_SETUP_URL,
+                setup_paths=identity_routes.MFA_SETUP_PATHS,
+            ),
         ],
         exception_handlers={HTTPException: http_exception_handler},
         lifespan=lifespan,

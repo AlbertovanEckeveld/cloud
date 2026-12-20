@@ -7,7 +7,13 @@ from ipaddress import IPv4Address, IPv6Address
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 
-from cloud.modules.identity.models import Organization, Role, Status, User
+from cloud.modules.identity.models import (
+    Organization,
+    Role,
+    Status,
+    TotpCredential,
+    User,
+)
 
 type Conn = AsyncConnection[TupleRow]
 
@@ -264,3 +270,133 @@ async def purge_login_failures(conn: Conn, older_than: timedelta) -> None:
     await conn.execute(
         "DELETE FROM login_failures WHERE created_at <= now() - %s", [older_than]
     )
+
+
+async def get_totp(conn: Conn, user_id: uuid.UUID) -> TotpCredential | None:
+    cursor = await conn.execute(
+        "SELECT secret_ciphertext, confirmed_at IS NOT NULL, last_used_step"
+        " FROM totp_credentials WHERE user_id = %s",
+        [user_id],
+    )
+    row = await cursor.fetchone()
+    if row is None:
+        return None
+    return TotpCredential(
+        secret_ciphertext=row[0], confirmed=row[1], last_used_step=row[2]
+    )
+
+
+async def set_pending_totp(conn: Conn, user_id: uuid.UUID, ciphertext: bytes) -> bool:
+    """Store an unconfirmed secret; False if a confirmed one exists.
+
+    The WHERE clause is a second guard next to the service's check: an
+    active secret is never overwritten here.
+    """
+    cursor = await conn.execute(
+        "INSERT INTO totp_credentials (id, user_id, secret_ciphertext,"
+        " created_at, updated_at) VALUES (%s, %s, %s, now(), now())"
+        " ON CONFLICT (user_id) DO UPDATE"
+        " SET secret_ciphertext = EXCLUDED.secret_ciphertext"
+        " WHERE totp_credentials.confirmed_at IS NULL RETURNING id",
+        [uuid.uuid7(), user_id, ciphertext],
+    )
+    return await cursor.fetchone() is not None
+
+
+async def confirm_totp(conn: Conn, user_id: uuid.UUID, step: int) -> bool:
+    cursor = await conn.execute(
+        "UPDATE totp_credentials SET confirmed_at = now(), last_used_step = %s"
+        " WHERE user_id = %s AND confirmed_at IS NULL RETURNING id",
+        [step, user_id],
+    )
+    return await cursor.fetchone() is not None
+
+
+async def use_totp_step(conn: Conn, user_id: uuid.UUID, step: int) -> bool:
+    """Record `step` as used; False if it (or a later one) was used already.
+
+    One statement, so two requests with the same code cannot both pass.
+    """
+    cursor = await conn.execute(
+        "UPDATE totp_credentials SET last_used_step = %s"
+        " WHERE user_id = %s AND confirmed_at IS NOT NULL"
+        " AND (last_used_step IS NULL OR last_used_step < %s) RETURNING id",
+        [step, user_id, step],
+    )
+    return await cursor.fetchone() is not None
+
+
+async def insert_challenge(
+    conn: Conn, user_id: uuid.UUID, token_hash: bytes, lifetime: timedelta
+) -> None:
+    await conn.execute(
+        "INSERT INTO login_challenges (id, user_id, token_hash, expires_at,"
+        " created_at, updated_at) VALUES (%s, %s, %s, now() + %s, now(), now())",
+        [uuid.uuid7(), user_id, token_hash, lifetime],
+    )
+
+
+async def find_challenge(conn: Conn, token_hash: bytes) -> uuid.UUID | None:
+    """The user of an unused, unexpired challenge."""
+    cursor = await conn.execute(
+        "SELECT user_id FROM login_challenges WHERE token_hash = %s"
+        " AND used_at IS NULL AND expires_at > now()",
+        [token_hash],
+    )
+    row = await cursor.fetchone()
+    return None if row is None else row[0]
+
+
+async def use_challenge(conn: Conn, token_hash: bytes) -> bool:
+    cursor = await conn.execute(
+        "UPDATE login_challenges SET used_at = now() WHERE token_hash = %s"
+        " AND used_at IS NULL AND expires_at > now() RETURNING id",
+        [token_hash],
+    )
+    return await cursor.fetchone() is not None
+
+
+async def purge_challenges(conn: Conn) -> None:
+    await conn.execute("DELETE FROM login_challenges WHERE expires_at <= now()")
+
+
+async def replace_recovery_codes(
+    conn: Conn, user_id: uuid.UUID, code_hashes: list[bytes]
+) -> None:
+    await conn.execute("DELETE FROM recovery_codes WHERE user_id = %s", [user_id])
+    async with conn.cursor() as cursor:
+        await cursor.executemany(
+            "INSERT INTO recovery_codes (id, user_id, code_hash, created_at,"
+            " updated_at) VALUES (%s, %s, %s, now(), now())",
+            [(uuid.uuid7(), user_id, code_hash) for code_hash in code_hashes],
+        )
+
+
+async def use_recovery_code(conn: Conn, user_id: uuid.UUID, code_hash: bytes) -> bool:
+    """Mark an unused code as used; False if there is none. One statement,
+    so two requests with the same code cannot both pass."""
+    cursor = await conn.execute(
+        "UPDATE recovery_codes SET used_at = now() WHERE user_id = %s"
+        " AND code_hash = %s AND used_at IS NULL RETURNING id",
+        [user_id, code_hash],
+    )
+    return await cursor.fetchone() is not None
+
+
+async def count_unused_recovery_codes(conn: Conn, user_id: uuid.UUID) -> int:
+    cursor = await conn.execute(
+        "SELECT count(*) FROM recovery_codes WHERE user_id = %s AND used_at IS NULL",
+        [user_id],
+    )
+    row = await cursor.fetchone()
+    return 0 if row is None else int(row[0])
+
+
+async def delete_mfa(conn: Conn, user_id: uuid.UUID) -> None:
+    """Remove every second factor of a user, and pending login challenges."""
+    for statement in (
+        "DELETE FROM totp_credentials WHERE user_id = %s",
+        "DELETE FROM recovery_codes WHERE user_id = %s",
+        "DELETE FROM login_challenges WHERE user_id = %s",
+    ):
+        await conn.execute(statement, [user_id])
