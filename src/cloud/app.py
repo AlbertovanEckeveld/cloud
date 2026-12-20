@@ -1,6 +1,9 @@
 """Composition root: builds the ASGI app from config and (later) the modules."""
 
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import TypedDict
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -8,6 +11,13 @@ from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 
 from cloud.core.config import Config, load_config
+from cloud.core.db import Pool, create_pool, open_pool
+
+
+class AppState(TypedDict):
+    """Shared resources, available to requests as `request.state`."""
+
+    db_pool: Pool
 
 
 async def healthz(request: Request) -> PlainTextResponse:
@@ -17,8 +27,17 @@ async def healthz(request: Request) -> PlainTextResponse:
 
 
 def create_app(config: Config) -> Starlette:
+    @asynccontextmanager
+    async def lifespan(app: Starlette) -> AsyncIterator[AppState]:
+        pool = create_pool(config.database_url)
+        try:
+            await open_pool(pool)
+            yield {"db_pool": pool}
+        finally:
+            await pool.close()
+
     routes = [Route("/healthz", healthz, methods=["GET"])]
-    return Starlette(debug=config.debug, routes=routes)
+    return Starlette(debug=config.debug, routes=routes, lifespan=lifespan)
 
 
 def build_app() -> Starlette:

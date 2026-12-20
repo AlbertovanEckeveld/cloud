@@ -1,52 +1,97 @@
 import pytest
 
-from cloud.core.config import Config, ConfigError, Environment, load_config
+from cloud.core.config import Config, ConfigError, Environment, Secret, load_config
+
+DB_URL = "postgresql://user:pw-not-real@db.invalid:5432/app"
+# DATABASE_URL has no safe default, so every valid config needs one.
+REQUIRED = {"DATABASE_URL": DB_URL}
 
 
 def test_defaults_are_production_without_debug() -> None:
-    assert load_config({}) == Config(environment=Environment.PRODUCTION, debug=False)
+    assert load_config(REQUIRED) == Config(
+        environment=Environment.PRODUCTION, debug=False, database_url=Secret(DB_URL)
+    )
 
 
 def test_reads_development_with_debug() -> None:
-    config = load_config({"CLOUD_ENV": "development", "CLOUD_DEBUG": "true"})
+    config = load_config(REQUIRED | {"CLOUD_ENV": "development", "CLOUD_DEBUG": "true"})
 
-    assert config == Config(environment=Environment.DEVELOPMENT, debug=True)
+    assert config.environment is Environment.DEVELOPMENT
+    assert config.debug is True
 
 
 def test_ignores_unrelated_variables() -> None:
-    assert load_config({"HOME": "/home/x"}) == load_config({})
+    assert load_config(REQUIRED | {"HOME": "/home/x"}) == load_config(REQUIRED)
 
 
 @pytest.mark.parametrize("value", ["prod", "Production", "", " development"])
 def test_rejects_unknown_environment(value: str) -> None:
     with pytest.raises(ConfigError, match="CLOUD_ENV"):
-        load_config({"CLOUD_ENV": value})
+        load_config(REQUIRED | {"CLOUD_ENV": value})
 
 
 @pytest.mark.parametrize("value", ["yes", "1", "True", "", "false "])
 def test_rejects_anything_but_true_or_false(value: str) -> None:
     with pytest.raises(ConfigError, match="CLOUD_DEBUG"):
-        load_config({"CLOUD_ENV": "development", "CLOUD_DEBUG": value})
+        load_config(REQUIRED | {"CLOUD_ENV": "development", "CLOUD_DEBUG": value})
 
 
 def test_refuses_debug_in_production() -> None:
     # Debug mode shows tracebacks to visitors; never allow it in production.
     with pytest.raises(ConfigError, match="CLOUD_DEBUG"):
-        load_config({"CLOUD_DEBUG": "true"})
+        load_config(REQUIRED | {"CLOUD_DEBUG": "true"})
 
 
-def test_error_message_does_not_echo_the_value() -> None:
+def test_requires_database_url() -> None:
+    with pytest.raises(ConfigError, match="DATABASE_URL"):
+        load_config({})
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "db.invalid:5432/app", "mysql://u:p@db.invalid/app", "postgresql:///app"],
+)
+def test_rejects_malformed_database_url(value: str) -> None:
+    with pytest.raises(ConfigError, match="DATABASE_URL"):
+        load_config({"DATABASE_URL": value})
+
+
+def test_accepts_short_postgres_scheme() -> None:
+    url = "postgres://u:p@db.invalid/app"
+
+    assert load_config({"DATABASE_URL": url}).database_url.reveal() == url
+
+
+@pytest.mark.parametrize("name", ["CLOUD_ENV", "DATABASE_URL"])
+def test_error_message_does_not_echo_the_value(name: str) -> None:
     # A misplaced secret could end up in a variable; errors must not leak it.
     leaked = "s3cr3t-value-should-not-appear"
 
     with pytest.raises(ConfigError) as error:
-        load_config({"CLOUD_ENV": leaked})
+        load_config(REQUIRED | {name: leaked})
 
     assert leaked not in str(error.value)
 
 
+def test_config_repr_hides_the_database_password() -> None:
+    # Config objects end up in logs and tracebacks; the URL holds a password.
+    config = load_config(REQUIRED)
+
+    assert "pw-not-real" not in repr(config)
+    assert "pw-not-real" not in str(config)
+
+
+def test_secret_hides_its_value_until_revealed() -> None:
+    secret = Secret("hunter2")
+
+    assert "hunter2" not in repr(secret)
+    assert "hunter2" not in str(secret)
+    assert f"{secret}" == "***"
+    assert secret.reveal() == "hunter2"
+
+
 def test_config_is_immutable() -> None:
-    config = load_config({})
+    config = load_config(REQUIRED)
 
     with pytest.raises(AttributeError):
         config.debug = True  # type: ignore[misc]  # mutation is exactly what we test
