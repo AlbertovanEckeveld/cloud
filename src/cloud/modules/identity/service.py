@@ -43,6 +43,9 @@ SESSION_IDLE_TIMEOUT = timedelta(hours=24)
 SESSION_TOUCH_INTERVAL = timedelta(minutes=5)
 MAX_TOKEN_LENGTH = 100
 MAX_USER_AGENT_LENGTH = 200
+# Time to type the code from the app; after that, start again with the
+# password.
+CHALLENGE_LIFETIME = timedelta(minutes=5)
 
 # Login throttling. Within the window, this many failures are free; after
 # that each further attempt must wait twice as long as the one before
@@ -78,6 +81,13 @@ class InvalidInputError(IdentityError):
 
 class ConflictError(IdentityError):
     pass
+
+
+class ChallengeExpiredError(IdentityError):
+    """The step after the password is unknown, used or expired: start over."""
+
+    def __init__(self) -> None:
+        super().__init__("log in again")
 
 
 class TooManyAttemptsError(IdentityError):
@@ -245,6 +255,13 @@ class LoginResult:
     token: str  # for the cookie only: never log or store it
 
 
+@dataclass(frozen=True, slots=True)
+class MfaChallenge:
+    """Password correct, second factor still needed: no session yet."""
+
+    challenge_token: str  # for the __Host-mfa cookie only: never log it
+
+
 async def login(
     conn: Conn,
     username: str,
@@ -253,8 +270,8 @@ async def login(
     ip: IPv4Address | IPv6Address | None,
     user_agent: str,
     previous_token: str | None = None,
-) -> LoginResult | None:
-    """Check the password and start a new session; None if login fails.
+) -> LoginResult | MfaChallenge | None:
+    """Check the password; a session, a challenge for the code, or None.
 
     Always a new session, and `previous_token` (a session the browser had
     before) is revoked: a session id known before login, for example one
@@ -267,13 +284,80 @@ async def login(
     await _check_throttle(conn, digest, ip)
     user = await verify_password(conn, username, password)
     if user is None:
-        await repo.purge_login_failures(conn, THROTTLE_WINDOW)
-        await repo.insert_login_failure(conn, digest, ip)
+        await _record_failure(conn, digest, ip)
         await _audit_failed_login(conn, username, ip)
         return None
-    await repo.delete_login_failures(conn, digest)
     if previous_token is not None:
         await repo.revoke_session(conn, _hash_token(previous_token))
+    if await has_totp(conn, user.id):
+        # Failures are not reset yet: with only the password, someone could
+        # otherwise reset the count of wrong codes as often as they like.
+        await repo.purge_challenges(conn)
+        token = secrets.token_urlsafe(32)
+        await repo.insert_challenge(
+            conn, user.id, _hash_token(token), CHALLENGE_LIFETIME
+        )
+        return MfaChallenge(challenge_token=token)
+    await repo.delete_login_failures(conn, digest)
+    return await _start_session(conn, user, ip, user_agent, {})
+
+
+async def complete_mfa(
+    conn: Conn,
+    key: Secret,
+    challenge_token: str,
+    code: str,
+    *,
+    ip: IPv4Address | IPv6Address | None,
+    user_agent: str,
+) -> LoginResult | None:
+    """Check the TOTP code for a challenge; the session, or None if wrong.
+
+    Raises ChallengeExpiredError when the challenge cannot be used (unknown,
+    used, expired, or the user disabled since), and TooManyAttemptsError
+    like login(). Wrong codes count as failed logins for the username.
+    """
+    if not challenge_token or len(challenge_token) > MAX_TOKEN_LENGTH:
+        raise ChallengeExpiredError
+    token_hash = _hash_token(challenge_token)
+    user_id = await repo.find_challenge(conn, token_hash)
+    user = None if user_id is None else await repo.get_user(conn, user_id)
+    if user is None or user.status is not Status.ACTIVE:
+        raise ChallengeExpiredError
+    digest = _username_digest(user.username)
+    await _check_throttle(conn, digest, ip)
+    found = await repo.get_totp(conn, user.id)
+    if found is None or not found.confirmed:
+        raise ChallengeExpiredError  # MFA was reset in the meantime
+    secret = totp.decrypt(key, user.id, found.secret_ciphertext)
+    step = totp.matching_step(secret, code, time.time())
+    # use_totp_step refuses a step used before: no code works twice.
+    if step is None or not await repo.use_totp_step(conn, user.id, step):
+        await _record_failure(conn, digest, ip)
+        await record(
+            conn,
+            AuditEvent(
+                action="identity.mfa_failed",
+                outcome=Outcome.FAILURE,
+                target_type="user",
+                target_id=str(user.id),
+                ip=ip,
+            ),
+        )
+        return None
+    if not await repo.use_challenge(conn, token_hash):
+        raise ChallengeExpiredError  # used by a parallel request
+    await repo.delete_login_failures(conn, digest)
+    return await _start_session(conn, user, ip, user_agent, {"mfa": "totp"})
+
+
+async def _start_session(
+    conn: Conn,
+    user: User,
+    ip: IPv4Address | IPv6Address | None,
+    user_agent: str,
+    details: dict[str, str],
+) -> LoginResult:
     token = secrets.token_urlsafe(32)
     await repo.insert_session(
         conn,
@@ -283,8 +367,15 @@ async def login(
         user_agent[:MAX_USER_AGENT_LENGTH],
         SESSION_LIFETIME,
     )
-    await _audit(conn, "identity.login", user.id, "user", user.id, ip=ip)
+    await _audit(conn, "identity.login", user.id, "user", user.id, details, ip=ip)
     return LoginResult(user=user, token=token)
+
+
+async def _record_failure(
+    conn: Conn, digest: bytes, ip: IPv4Address | IPv6Address | None
+) -> None:
+    await repo.purge_login_failures(conn, THROTTLE_WINDOW)
+    await repo.insert_login_failure(conn, digest, ip)
 
 
 async def resolve_session(conn: Conn, token: str) -> User | None:

@@ -310,3 +310,51 @@ async def confirm_totp(conn: Conn, user_id: uuid.UUID, step: int) -> bool:
         [step, user_id],
     )
     return await cursor.fetchone() is not None
+
+
+async def use_totp_step(conn: Conn, user_id: uuid.UUID, step: int) -> bool:
+    """Record `step` as used; False if it (or a later one) was used already.
+
+    One statement, so two requests with the same code cannot both pass.
+    """
+    cursor = await conn.execute(
+        "UPDATE totp_credentials SET last_used_step = %s"
+        " WHERE user_id = %s AND confirmed_at IS NOT NULL"
+        " AND (last_used_step IS NULL OR last_used_step < %s) RETURNING id",
+        [step, user_id, step],
+    )
+    return await cursor.fetchone() is not None
+
+
+async def insert_challenge(
+    conn: Conn, user_id: uuid.UUID, token_hash: bytes, lifetime: timedelta
+) -> None:
+    await conn.execute(
+        "INSERT INTO login_challenges (id, user_id, token_hash, expires_at,"
+        " created_at, updated_at) VALUES (%s, %s, %s, now() + %s, now(), now())",
+        [uuid.uuid7(), user_id, token_hash, lifetime],
+    )
+
+
+async def find_challenge(conn: Conn, token_hash: bytes) -> uuid.UUID | None:
+    """The user of an unused, unexpired challenge."""
+    cursor = await conn.execute(
+        "SELECT user_id FROM login_challenges WHERE token_hash = %s"
+        " AND used_at IS NULL AND expires_at > now()",
+        [token_hash],
+    )
+    row = await cursor.fetchone()
+    return None if row is None else row[0]
+
+
+async def use_challenge(conn: Conn, token_hash: bytes) -> bool:
+    cursor = await conn.execute(
+        "UPDATE login_challenges SET used_at = now() WHERE token_hash = %s"
+        " AND used_at IS NULL AND expires_at > now() RETURNING id",
+        [token_hash],
+    )
+    return await cursor.fetchone() is not None
+
+
+async def purge_challenges(conn: Conn) -> None:
+    await conn.execute("DELETE FROM login_challenges WHERE expires_at <= now()")

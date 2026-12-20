@@ -35,7 +35,7 @@ async def attempt(
     username: str = "alice",
     password: str = WRONG,
     ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None = IP,
-) -> service.LoginResult | None:
+) -> service.LoginResult | service.MfaChallenge | None:
     return await service.login(conn, username, password, ip=ip, user_agent="pytest")
 
 

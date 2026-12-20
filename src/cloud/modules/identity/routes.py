@@ -31,6 +31,11 @@ TOO_MANY_ATTEMPTS = (
 )
 MAX_CODE_INPUT = 20
 WRONG_CODE = "De code klopt niet. Probeer het opnieuw."
+LOGIN_EXPIRED = "Inloggen is verlopen. Log opnieuw in."
+# __Host-: Secure, Path=/ and no Domain enforced by the browser, like the
+# session cookie. Holds the challenge between password and code.
+MFA_COOKIE = "__Host-mfa"
+MFA_COOKIE_MAX_AGE = int(service.CHALLENGE_LIFETIME.total_seconds())
 COOKIE_MAX_AGE = int(timedelta(days=30).total_seconds())
 
 
@@ -71,25 +76,87 @@ async def login_submit(request: Request) -> Response:
                 previous_token=request.cookies.get(SESSION_COOKIE),
             )
     except service.TooManyAttemptsError as error:
-        message = TOO_MANY_ATTEMPTS.format(seconds=error.retry_after)
-        response = _page(request, "login.html", {"error": message}, status_code=429)
-        response.headers["Retry-After"] = str(error.retry_after)
-        return response
+        return _too_many_attempts(request, "login.html", error)
     if result is None:
         return _page(request, "login.html", {"error": LOGIN_FAILED}, status_code=400)
+    if isinstance(result, service.MfaChallenge):
+        response = RedirectResponse("/login/mfa", status_code=303)
+        _set_cookie(response, MFA_COOKIE, result.challenge_token, MFA_COOKIE_MAX_AGE)
+        return response
+    return _logged_in(result)
 
+
+async def login_mfa_page(request: Request) -> Response:
+    if current_user(request) is not None:
+        return RedirectResponse("/", status_code=303)
+    if not request.cookies.get(MFA_COOKIE):
+        return RedirectResponse("/login", status_code=303)
+    return _page(request, "login_mfa.html", {"error": None})
+
+
+async def login_mfa_submit(request: Request) -> Response:
+    form = await _checked_form(request)
+    code = form.get("code")
+    challenge = request.cookies.get(MFA_COOKIE, "")
+    if not isinstance(code, str) or len(code) > MAX_CODE_INPUT:
+        return _page(request, "login_mfa.html", {"error": WRONG_CODE}, status_code=400)
+    pool: Pool = request.state.db_pool
+    try:
+        async with pool.connection() as conn:
+            result = await service.complete_mfa(
+                conn,
+                _mfa_key(request),
+                challenge,
+                code,
+                ip=_client_ip(request),
+                user_agent=request.headers.get("user-agent", ""),
+            )
+    except service.ChallengeExpiredError:
+        response = _page(
+            request, "login.html", {"error": LOGIN_EXPIRED}, status_code=400
+        )
+        _delete_cookie(response, MFA_COOKIE)
+        return response
+    except service.TooManyAttemptsError as error:
+        return _too_many_attempts(request, "login_mfa.html", error)
+    if result is None:
+        return _page(request, "login_mfa.html", {"error": WRONG_CODE}, status_code=400)
+    response = _logged_in(result)
+    _delete_cookie(response, MFA_COOKIE)
+    return response
+
+
+def _logged_in(result: service.LoginResult) -> Response:
     # Redirect to a fixed page, never to a URL from the request (open redirect).
     response = RedirectResponse("/", status_code=303)
+    _set_cookie(response, SESSION_COOKIE, result.token, COOKIE_MAX_AGE)
+    return response
+
+
+def _too_many_attempts(
+    request: Request, template: str, error: service.TooManyAttemptsError
+) -> Response:
+    message = TOO_MANY_ATTEMPTS.format(seconds=error.retry_after)
+    response = _page(request, template, {"error": message}, status_code=429)
+    response.headers["Retry-After"] = str(error.retry_after)
+    return response
+
+
+def _set_cookie(response: Response, name: str, value: str, max_age: int) -> None:
     response.set_cookie(
-        SESSION_COOKIE,
-        result.token,
-        max_age=COOKIE_MAX_AGE,
+        name,
+        value,
+        max_age=max_age,
         path="/",
         secure=True,
         httponly=True,
         samesite="lax",
     )
-    return response
+
+
+def _delete_cookie(response: Response, name: str) -> None:
+    # Secure is required: a browser only removes a __Host- cookie with it.
+    response.delete_cookie(name, path="/", secure=True, httponly=True)
 
 
 async def logout(request: Request) -> Response:
@@ -100,8 +167,7 @@ async def logout(request: Request) -> Response:
         async with pool.connection() as conn:
             await service.logout(conn, token)
     response = RedirectResponse("/login", status_code=303)
-    # Secure is required: a browser only removes a __Host- cookie with it.
-    response.delete_cookie(SESSION_COOKIE, path="/", secure=True, httponly=True)
+    _delete_cookie(response, SESSION_COOKIE)
     return response
 
 
@@ -219,6 +285,8 @@ routes = [
     Route("/", home, methods=["GET"]),
     Route("/login", login_page, methods=["GET"]),
     Route("/login", login_submit, methods=["POST"]),
+    Route("/login/mfa", login_mfa_page, methods=["GET"]),
+    Route("/login/mfa", login_mfa_submit, methods=["POST"]),
     Route("/logout", logout, methods=["POST"]),
     Route("/account/mfa", mfa_status, methods=["GET"]),
     Route("/account/mfa/setup", mfa_setup, methods=["POST"]),
