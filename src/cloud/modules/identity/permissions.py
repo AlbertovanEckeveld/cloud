@@ -1,0 +1,59 @@
+"""The authorization model: which role may do what; no SQL, no HTTP.
+
+Two scopes that never mix: the platform (platform admins) and an
+organization (owner, admin, member). Everything not listed here is denied.
+The tables are code, not data, on purpose: a change of rights is then a
+reviewed commit, and nobody can grant rights through the app itself.
+
+Rules that depend on more than the role (the last owner stays, someone may
+leave on their own) stay in service.py, next to the data they need.
+"""
+
+from collections.abc import Mapping
+from enum import StrEnum
+
+from cloud.modules.identity.models import Role
+
+
+class PlatformPermission(StrEnum):
+    # Create users, set passwords, disable them, reset their MFA.
+    USERS_MANAGE = "users.manage"
+    ORGANIZATIONS_CREATE = "organizations.create"
+
+
+class OrganizationPermission(StrEnum):
+    MEMBERS_VIEW = "members.view"
+    # Add and remove admins and members, and change their roles.
+    MEMBERS_MANAGE = "members.manage"
+    # The same for owners: only owners may touch owners.
+    OWNERS_MANAGE = "owners.manage"
+
+
+PLATFORM_ADMIN_PERMISSIONS: frozenset[PlatformPermission] = frozenset(
+    PlatformPermission
+)
+
+ROLE_PERMISSIONS: Mapping[Role, frozenset[OrganizationPermission]] = {
+    Role.OWNER: frozenset(
+        {
+            OrganizationPermission.MEMBERS_VIEW,
+            OrganizationPermission.MEMBERS_MANAGE,
+            OrganizationPermission.OWNERS_MANAGE,
+        }
+    ),
+    Role.ADMIN: frozenset(
+        {OrganizationPermission.MEMBERS_VIEW, OrganizationPermission.MEMBERS_MANAGE}
+    ),
+    Role.MEMBER: frozenset({OrganizationPermission.MEMBERS_VIEW}),
+}
+
+
+def platform_allows(*, is_platform_admin: bool, permission: PlatformPermission) -> bool:
+    return is_platform_admin and permission in PLATFORM_ADMIN_PERMISSIONS
+
+
+def role_allows(role: Role | None, permission: OrganizationPermission) -> bool:
+    """None (not a member) is allowed nothing."""
+    if role is None:
+        return False
+    return permission in ROLE_PERMISSIONS.get(role, frozenset())
