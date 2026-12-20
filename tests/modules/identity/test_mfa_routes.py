@@ -1,6 +1,7 @@
 """Setting up TOTP through the real app: /account/mfa."""
 
 import re
+import time
 
 import pyotp
 import pytest
@@ -249,3 +250,72 @@ async def test_guessing_the_password_for_new_codes_gets_429(
     assert response.status == 429
     assert int(response.headers["retry-after"]) >= 1
     assert not CODE.findall(response.body)
+
+
+async def turn_on_with_secret(client: Client, username: str) -> str:
+    await client.login(username)
+    page = await start_setup(client)
+    secret = secret_on(page)
+    # The previous step's code, so the current one stays unused.
+    previous = pyotp.TOTP(secret).at(time.time() - 30)
+    assert (await confirm(client, page, previous)).status == 200
+    return secret
+
+
+async def turn_off(client: Client, password: str, code: str) -> Response:
+    status = await client.get("/account/mfa")
+    return await client.post(
+        "/account/mfa/disable",
+        {"csrf_token": await csrf_from(status), "password": password, "code": code},
+    )
+
+
+@pytest.mark.asyncio
+async def test_password_and_code_turn_it_off(client: Client, username: str) -> None:
+    secret = await turn_on_with_secret(client, username)
+
+    response = await turn_off(client, PASSWORD, pyotp.TOTP(secret).now())
+
+    assert response.status == 303
+    assert response.headers["location"] == "/account/mfa"
+    status = await client.get("/account/mfa")
+    assert b'action="/account/mfa/setup"' in status.body
+
+
+@pytest.mark.asyncio
+async def test_turning_off_with_a_wrong_password_is_refused(
+    client: Client, username: str
+) -> None:
+    secret = await turn_on_with_secret(client, username)
+
+    response = await turn_off(
+        client, "not the right password", pyotp.TOTP(secret).now()
+    )
+
+    assert response.status == 400
+    assert b'role="alert"' in response.body
+    assert b"staat aan" in response.body
+
+
+@pytest.mark.asyncio
+async def test_turning_off_needs_a_csrf_token(client: Client, username: str) -> None:
+    secret = await turn_on_with_secret(client, username)
+
+    response = await client.post(
+        "/account/mfa/disable",
+        {"password": PASSWORD, "code": pyotp.TOTP(secret).now()},
+    )
+
+    assert response.status == 403
+
+
+@pytest.mark.asyncio
+async def test_turning_off_when_it_is_off_goes_back(
+    client: Client, username: str
+) -> None:
+    await client.login(username)
+
+    response = await turn_off(client, PASSWORD, "123456")
+
+    assert response.status == 303
+    assert response.headers["location"] == "/account/mfa"

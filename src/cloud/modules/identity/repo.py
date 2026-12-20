@@ -390,3 +390,13 @@ async def count_unused_recovery_codes(conn: Conn, user_id: uuid.UUID) -> int:
     )
     row = await cursor.fetchone()
     return 0 if row is None else int(row[0])
+
+
+async def delete_mfa(conn: Conn, user_id: uuid.UUID) -> None:
+    """Remove every second factor of a user, and pending login challenges."""
+    for statement in (
+        "DELETE FROM totp_credentials WHERE user_id = %s",
+        "DELETE FROM recovery_codes WHERE user_id = %s",
+        "DELETE FROM login_challenges WHERE user_id = %s",
+    ):
+        await conn.execute(statement, [user_id])

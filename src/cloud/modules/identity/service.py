@@ -544,6 +544,73 @@ async def regenerate_recovery_codes(
     return await _issue_recovery_codes(conn, user_id)
 
 
+async def disable_totp(
+    conn: Conn,
+    key: Secret,
+    user_id: uuid.UUID,
+    password: str,
+    code: str,
+    *,
+    ip: IPv4Address | IPv6Address | None,
+) -> bool:
+    """Turn two-step verification off; False if password or code is wrong.
+
+    Both are asked, so a stolen session alone cannot remove the factor. The
+    code may be a recovery code (phone lost, still logged in). False rather
+    than an error, so the failure is committed and counts for throttling.
+    """
+    user = await repo.get_user(conn, user_id)
+    if user is None:
+        raise NotAllowedError("not allowed")
+    found = await repo.get_totp(conn, user_id)
+    if found is None or not found.confirmed:
+        raise InvalidInputError("two-step verification is not turned on")
+    digest = _username_digest(user.username)
+    await _check_throttle(conn, digest, ip)
+    stored = await repo.get_password_hash(conn, user_id)
+    password_ok = stored is not None and await passwords.verify_password(
+        stored, password
+    )
+    # The code is only checked (and used up) once the password is right.
+    method = (
+        await _second_factor(conn, key, user_id, found.secret_ciphertext, code)
+        if password_ok
+        else None
+    )
+    if method is None:
+        await _record_failure(conn, digest, ip)
+        return False
+    await repo.delete_mfa(conn, user_id)
+    await _audit(conn, "identity.mfa_disabled", user_id, "user", user_id)
+    return True
+
+
+async def reset_mfa(conn: Conn, actor_id: uuid.UUID | None, user_id: uuid.UUID) -> None:
+    """Remove someone's second factors and log them out everywhere.
+
+    For a lost phone without recovery codes. `actor_id` must be a platform
+    admin other than the user; None means the server's operator (the
+    reset-mfa command), who already has full access to the database.
+    """
+    if actor_id is not None:
+        await _require_platform_admin(conn, actor_id)
+        if actor_id == user_id:
+            # Otherwise a stolen admin session could strip the admin's own
+            # factor; an admin's own reset goes through the operator.
+            raise NotAllowedError("not allowed")
+    if await repo.get_user(conn, user_id) is None:
+        raise InvalidInputError("user does not exist")
+    await repo.delete_mfa(conn, user_id)
+    # Whoever has the lost phone may also have a session on it.
+    await repo.revoke_user_sessions(conn, user_id)
+    await _audit(conn, "identity.mfa_reset", actor_id, "user", user_id)
+
+
+async def find_user(conn: Conn, username: str) -> User | None:
+    """For operator commands; not for the web, where it would leak who exists."""
+    return await repo.get_user_by_username(conn, username.lower())
+
+
 async def recovery_codes_left(conn: Conn, user_id: uuid.UUID) -> int:
     return await repo.count_unused_recovery_codes(conn, user_id)
 

@@ -32,6 +32,7 @@ TOO_MANY_ATTEMPTS = (
 MAX_CODE_INPUT = 20
 WRONG_CODE = "De code klopt niet. Probeer het opnieuw."
 REAUTH_FAILED = "Het wachtwoord klopt niet."
+DISABLE_FAILED = "Het wachtwoord of de code klopt niet."
 LOGIN_EXPIRED = "Inloggen is verlopen. Log opnieuw in."
 # __Host-: Secure, Path=/ and no Domain enforced by the browser, like the
 # session cookie. Holds the challenge between password and code.
@@ -232,14 +233,48 @@ async def new_recovery_codes(request: Request) -> Response:
     except service.InvalidInputError:
         return RedirectResponse("/account/mfa", status_code=303)
     except service.TooManyAttemptsError as error:
-        message = TOO_MANY_ATTEMPTS.format(seconds=error.retry_after)
-        response = await _mfa_status_page(request, user, error=message)
-        response.status_code = 429
-        response.headers["Retry-After"] = str(error.retry_after)
-        return response
+        return await _throttled_status_page(request, user, error)
     if codes is None:
         return await _mfa_status_page(request, user, error=REAUTH_FAILED)
     return _page(request, "recovery_codes.html", {"codes": codes})
+
+
+async def mfa_disable(request: Request) -> Response:
+    user = current_user(request)
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    form = await _checked_form(request)
+    password, code = form.get("password"), form.get("code")
+    if (
+        not isinstance(password, str)
+        or not isinstance(code, str)
+        or len(password) > MAX_PASSWORD_INPUT
+        or len(code) > MAX_CODE_INPUT
+    ):
+        return await _mfa_status_page(request, user, error=DISABLE_FAILED)
+    pool: Pool = request.state.db_pool
+    try:
+        async with pool.connection() as conn:
+            done = await service.disable_totp(
+                conn, _mfa_key(request), user.id, password, code, ip=_client_ip(request)
+            )
+    except service.InvalidInputError:
+        return RedirectResponse("/account/mfa", status_code=303)
+    except service.TooManyAttemptsError as error:
+        return await _throttled_status_page(request, user, error)
+    if not done:
+        return await _mfa_status_page(request, user, error=DISABLE_FAILED)
+    return RedirectResponse("/account/mfa", status_code=303)
+
+
+async def _throttled_status_page(
+    request: Request, user: CurrentUser, error: service.TooManyAttemptsError
+) -> Response:
+    message = TOO_MANY_ATTEMPTS.format(seconds=error.retry_after)
+    response = await _mfa_status_page(request, user, error=message)
+    response.status_code = 429
+    response.headers["Retry-After"] = str(error.retry_after)
+    return response
 
 
 async def _mfa_status_page(
@@ -323,4 +358,5 @@ routes = [
     Route("/account/mfa/setup", mfa_setup, methods=["POST"]),
     Route("/account/mfa/confirm", mfa_confirm, methods=["POST"]),
     Route("/account/mfa/recovery-codes", new_recovery_codes, methods=["POST"]),
+    Route("/account/mfa/disable", mfa_disable, methods=["POST"]),
 ]
