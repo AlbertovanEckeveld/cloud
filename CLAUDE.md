@@ -86,6 +86,14 @@ dan en meld het in plaats van het "even snel" mee te bouwen.
 Doe één taak tegelijk. Refactor of "verbeter" geen code buiten de taak; noem
 het als suggestie.
 
+## Commando's
+
+```bash
+make install    # venv exact volgens uv.lock + git-hooks (gitleaks)
+make test       # pytest
+make check      # ruff + mypy --strict + pytest + bandit + pip-audit
+```
+
 ## Stack
 
 - Python 3.14, ASGI via Starlette + uvicorn

@@ -1,0 +1,45 @@
+[project]
+name = "cloud"
+version = "0.1.0"
+description = "Self-hosted private cloud"
+requires-python = ">=3.14"
+dependencies = []
+
+[tool.uv]
+# The app runs from source (src/ on the path); no wheel is built, so no
+# build backend is needed.
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+
+[tool.mypy]
+strict = true
+mypy_path = "src"
+files = ["src", "tests"]
+
+[tool.ruff]
+target-version = "py314"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+# E/W/F: errors, I: import order, B: likely bugs, UP: modern syntax,
+# N: naming, S: security (bandit rules), SIM: simpler code.
+select = ["E", "W", "F", "I", "B", "UP", "N", "S", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+# assert is how pytest checks results.
+"tests/**" = ["S101"]
+
+[dependency-groups]
+dev = [
+    "bandit>=1.9.4",
+    "mypy>=2.5.0",
+    "pip-audit>=2.10.1",
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.8",
+]
