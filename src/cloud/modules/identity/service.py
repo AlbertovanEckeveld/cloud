@@ -593,7 +593,8 @@ async def disable_totp(
 
 
 async def reset_mfa(conn: Conn, actor_id: uuid.UUID | None, user_id: uuid.UUID) -> None:
-    """Remove someone's second factors and log them out everywhere.
+    """Remove someone's second factors (TOTP, recovery codes, passkeys) and
+    log them out everywhere.
 
     For a lost phone without recovery codes. `actor_id` must be a platform
     admin other than the user; None means the server's operator (the
@@ -834,6 +835,47 @@ async def _passkey_failed(
             details={"method": "passkey"},
         ),
     )
+
+
+async def remove_passkey(
+    conn: Conn,
+    user_id: uuid.UUID,
+    passkey_id: uuid.UUID,
+    password: str,
+    *,
+    ip: IPv4Address | IPv6Address | None,
+) -> bool:
+    """Remove one of the user's own passkeys; False if the password is wrong.
+
+    The password is asked again, so a stolen session alone cannot remove
+    passkeys. False rather than an error, so the failure is committed.
+    """
+    user = await repo.get_user(conn, user_id)
+    if user is None:
+        raise NotAllowedError("not allowed")
+    digest = _username_digest(user.username)
+    await _check_throttle(conn, digest, ip)
+    if not await repo.passkey_belongs_to(conn, user_id, passkey_id):
+        # The same answer for someone else's passkey and for none at all.
+        raise InvalidInputError("passkey does not exist")
+    if not await _password_matches(conn, user_id, password):
+        await _record_failure(conn, digest, ip)
+        return False
+    await repo.delete_passkey(conn, user_id, passkey_id)
+    await _audit(
+        conn,
+        "identity.passkey_removed",
+        user_id,
+        "user",
+        user_id,
+        {"passkey": str(passkey_id)},
+    )
+    return True
+
+
+async def has_mfa(conn: Conn, user_id: uuid.UUID) -> bool:
+    """Whether the user has any second factor: TOTP or a passkey."""
+    return await has_totp(conn, user_id) or await repo.has_passkey(conn, user_id)
 
 
 async def list_passkeys(conn: Conn, user_id: uuid.UUID) -> list[Passkey]:

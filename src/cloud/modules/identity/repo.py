@@ -400,6 +400,8 @@ async def delete_mfa(conn: Conn, user_id: uuid.UUID) -> None:
         "DELETE FROM totp_credentials WHERE user_id = %s",
         "DELETE FROM recovery_codes WHERE user_id = %s",
         "DELETE FROM login_challenges WHERE user_id = %s",
+        "DELETE FROM passkeys WHERE user_id = %s",
+        "DELETE FROM passkey_registration_challenges WHERE user_id = %s",
     ):
         await conn.execute(statement, [user_id])
 
@@ -509,4 +511,30 @@ async def record_passkey_use(
     await conn.execute(
         "UPDATE passkeys SET sign_count = %s, last_used_at = now() WHERE id = %s",
         [sign_count, passkey_id],
+    )
+
+
+async def has_passkey(conn: Conn, user_id: uuid.UUID) -> bool:
+    cursor = await conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM passkeys WHERE user_id = %s)", [user_id]
+    )
+    row = await cursor.fetchone()
+    return bool(row and row[0])
+
+
+async def passkey_belongs_to(
+    conn: Conn, user_id: uuid.UUID, passkey_id: uuid.UUID
+) -> bool:
+    cursor = await conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM passkeys WHERE id = %s AND user_id = %s)",
+        [passkey_id, user_id],
+    )
+    row = await cursor.fetchone()
+    return bool(row and row[0])
+
+
+async def delete_passkey(conn: Conn, user_id: uuid.UUID, passkey_id: uuid.UUID) -> None:
+    # user_id in the WHERE clause too: defense in depth next to the check.
+    await conn.execute(
+        "DELETE FROM passkeys WHERE id = %s AND user_id = %s", [passkey_id, user_id]
     )

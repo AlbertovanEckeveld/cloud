@@ -1,6 +1,7 @@
 """Login, logout and the home page: HTTP only, the rules are in service.py."""
 
 import ipaddress
+import uuid
 from collections.abc import Mapping
 from datetime import timedelta
 from ipaddress import IPv4Address, IPv6Address
@@ -35,6 +36,8 @@ WRONG_CODE = "De code klopt niet. Probeer het opnieuw."
 REAUTH_FAILED = "Het wachtwoord klopt niet."
 PASSKEY_FAILED = "De passkey kon niet worden gecontroleerd. Probeer het opnieuw."
 PASSKEY_EXISTS = "Deze passkey is al toegevoegd."
+REMOVE_FAILED = "De passkey kon niet worden verwijderd: klopt het wachtwoord?"
+MAX_UUID_INPUT = 36
 LOG_IN_AGAIN = "Log opnieuw in."
 DISABLE_FAILED = "Het wachtwoord of de code klopt niet."
 LOGIN_EXPIRED = "Inloggen is verlopen. Log opnieuw in."
@@ -49,7 +52,15 @@ PASSKEY_LOGIN_FAILED = "Inloggen met deze passkey is niet gelukt."
 # reach until it is set up (see core.auth.AuthMiddleware).
 MFA_SETUP_URL = "/account/mfa"
 MFA_SETUP_PATHS = frozenset(
-    {"/account/mfa", "/account/mfa/setup", "/account/mfa/confirm", "/logout"}
+    {
+        "/account/mfa",
+        "/account/mfa/setup",
+        "/account/mfa/confirm",
+        "/account/passkeys/options",
+        "/account/passkeys",
+        "/static/identity/passkeys.js",
+        "/logout",
+    }
 )
 COOKIE_MAX_AGE = int(timedelta(days=30).total_seconds())
 
@@ -372,6 +383,43 @@ async def passkey_add(request: Request) -> Response:
     return _json({"ok": True})
 
 
+async def passkey_remove(request: Request) -> Response:
+    user = current_user(request)
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    form = await _checked_form(request)
+    raw_id, password = form.get("passkey_id"), form.get("password")
+    passkey_id = _parse_uuid(raw_id)
+    if (
+        passkey_id is None
+        or not isinstance(password, str)
+        or len(password) > MAX_PASSWORD_INPUT
+    ):
+        return await _mfa_status_page(request, user, error=REMOVE_FAILED)
+    pool: Pool = request.state.db_pool
+    try:
+        async with pool.connection() as conn:
+            removed = await service.remove_passkey(
+                conn, user.id, passkey_id, password, ip=_client_ip(request)
+            )
+    except service.InvalidInputError:
+        return await _mfa_status_page(request, user, error=REMOVE_FAILED)
+    except service.TooManyAttemptsError as error:
+        return await _throttled_status_page(request, user, error)
+    if not removed:
+        return await _mfa_status_page(request, user, error=REMOVE_FAILED)
+    return RedirectResponse("/account/mfa", status_code=303)
+
+
+def _parse_uuid(value: object) -> uuid.UUID | None:
+    if not isinstance(value, str) or len(value) > MAX_UUID_INPUT:
+        return None
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        return None
+
+
 def _json(data: dict[str, object], status_code: int = 200) -> Response:
     response = JSONResponse(data, status_code=status_code)
     response.headers["Cache-Control"] = "no-store"
@@ -486,6 +534,7 @@ routes = [
     Route("/account/mfa/disable", mfa_disable, methods=["POST"]),
     Route("/account/passkeys/options", passkey_options, methods=["POST"]),
     Route("/account/passkeys", passkey_add, methods=["POST"]),
+    Route("/account/passkeys/remove", passkey_remove, methods=["POST"]),
     # Only this module's own files; StaticFiles refuses paths outside it.
     Mount(
         "/static/identity",

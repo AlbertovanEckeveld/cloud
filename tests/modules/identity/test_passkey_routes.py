@@ -1,6 +1,7 @@
 """Adding a passkey through the real app: /account/passkeys and the script."""
 
 import json
+import re
 
 import pytest
 
@@ -173,3 +174,70 @@ async def test_guessing_the_password_for_options_gets_429(
     assert response.status == 429
     assert int(response.headers["retry-after"]) >= 1
     assert "error" in json.loads(response.body)
+
+
+async def passkey_ids(client: Client) -> list[str]:
+    page = await client.get("/account/mfa")
+    return re.findall(r'name="passkey_id" value="([0-9a-f-]+)"', page.body.decode())
+
+
+async def remove(client: Client, passkey_id: str, password: str = PASSWORD) -> Response:
+    token = await csrf_from(await client.get("/account/mfa"))
+    return await client.post(
+        "/account/passkeys/remove",
+        {"csrf_token": token, "passkey_id": passkey_id, "password": password},
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_passkey_can_be_removed(client: Client, username: str) -> None:
+    await client.login(username)
+    await add_passkey(client)
+    [passkey_id] = await passkey_ids(client)
+
+    response = await remove(client, passkey_id)
+
+    assert response.status == 303
+    assert response.headers["location"] == "/account/mfa"
+    assert await passkey_ids(client) == []
+
+
+@pytest.mark.asyncio
+async def test_removing_with_a_wrong_password_is_refused(
+    client: Client, username: str
+) -> None:
+    await client.login(username)
+    await add_passkey(client)
+    [passkey_id] = await passkey_ids(client)
+
+    response = await remove(client, passkey_id, "not the right password")
+
+    assert response.status == 400
+    assert b'role="alert"' in response.body
+    assert await passkey_ids(client) == [passkey_id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("passkey_id", ["", "not-a-uuid", "1" * 500])
+async def test_removing_with_a_bad_id_is_refused(
+    client: Client, username: str, passkey_id: str
+) -> None:
+    await client.login(username)
+
+    response = await remove(client, passkey_id)
+
+    assert response.status == 400
+
+
+@pytest.mark.asyncio
+async def test_removing_needs_a_csrf_token(client: Client, username: str) -> None:
+    await client.login(username)
+    await add_passkey(client)
+    [passkey_id] = await passkey_ids(client)
+
+    response = await client.post(
+        "/account/passkeys/remove", {"passkey_id": passkey_id, "password": PASSWORD}
+    )
+
+    assert response.status == 403
+    assert await passkey_ids(client) == [passkey_id]

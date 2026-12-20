@@ -49,7 +49,7 @@ async def resolve_user(pool: Pool, token: str) -> CurrentUser | None:
         # MFA is required for platform admins (docs/adr/0003): until it is
         # set up, their session only opens the setup pages.
         needs_mfa_setup = user is not None and (
-            user.is_platform_admin and not await identity.has_totp(conn, user.id)
+            user.is_platform_admin and not await identity.has_mfa(conn, user.id)
         )
     if user is None:
         return None

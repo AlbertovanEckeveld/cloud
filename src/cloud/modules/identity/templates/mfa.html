@@ -44,7 +44,17 @@
     apparaat, zonder wachtwoord. Een nagemaakte site kan hem niet gebruiken.</p>
   {% if passkeys %}
     <ul>
-      {% for passkey in passkeys %}<li>{{ passkey.name }}</li>
+      {% for passkey in passkeys %}
+        <li>
+          {{ passkey.name }}
+          <form method="post" action="/account/passkeys/remove">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="passkey_id" value="{{ passkey.id }}">
+            <label for="remove-{{ passkey.id }}">Je wachtwoord</label>
+            <input id="remove-{{ passkey.id }}" name="password" type="password" autocomplete="current-password" maxlength="256" required>
+            <button type="submit">Verwijderen</button>
+          </form>
+        </li>
       {% endfor %}
     </ul>
   {% else %}

@@ -15,6 +15,7 @@ from cloud.core.config import Secret
 from cloud.modules.identity import passwords, repo, service
 from identity_support import seed_user
 from web_support import PASSWORD, Client, csrf_from
+from webauthn_support import SoftAuthenticator
 
 
 def secret_on(page: Response) -> str:
@@ -390,3 +391,29 @@ async def test_an_admin_held_at_setup_can_still_log_out(
     assert response.status == 303
     assert response.headers["location"] == "/login"
     assert "__Host-session" not in client.cookies
+
+
+@pytest.mark.asyncio
+async def test_an_admin_can_meet_the_rule_with_a_passkey(
+    client: Client, admin_name: str
+) -> None:
+    await client.login(admin_name)
+    # The setup page, its script and the passkey endpoints are all open.
+    assert (await client.get("/static/identity/passkeys.js")).status == 200
+    token = await csrf_from(await client.get("/account/mfa"))
+    options = await client.post(
+        "/account/passkeys/options", {"csrf_token": token, "password": PASSWORD}
+    )
+    assert options.status == 200
+    device = SoftAuthenticator(origin="http://localhost:8000")
+    added = await client.post(
+        "/account/passkeys",
+        {
+            "csrf_token": token,
+            "name": "Laptop",
+            "response": device.register(options.body.decode()),
+        },
+    )
+    assert added.status == 200
+
+    assert (await client.get("/")).status == 200
