@@ -1,5 +1,7 @@
 """The /admin/clients pages: only platform admins, every change re-authenticated."""
 
+import hashlib
+import re
 import uuid
 from collections.abc import AsyncIterator
 
@@ -600,3 +602,141 @@ async def test_a_page_with_a_bound_app_shows_the_choice_made(
 
     assert f'<option value="{family.id}" selected>' in page
     assert '<option value="owner" selected>' in page
+
+
+# --- confidential clients ------------------------------------------------------------
+
+
+def secret_on(page: str) -> str:
+    found = re.search(r"<p><code>([A-Za-z0-9_-]{43})</code></p>", page)
+    assert found is not None
+    return found.group(1)
+
+
+async def secret_hash_of(url: Secret, client_id: uuid.UUID) -> str | None:
+    async with await AsyncConnection.connect(url.reveal()) as conn:
+        return await repo.get_oauth_client_secret_hash(conn, client_id)
+
+
+@pytest.mark.asyncio
+async def test_the_secret_is_shown_once_right_after_creating(
+    client: Client, admin_with_mfa: str, name: str, migrated_database: Secret
+) -> None:
+    token = await as_admin(client, admin_with_mfa)
+
+    response = await client.post(
+        "/admin/clients",
+        [*client_form(token, name), ("client_type", "confidential")],
+    )
+
+    assert response.status == 200
+    assert response.headers["cache-control"] == "no-store"
+    secret = secret_on(response.body.decode())
+    [created] = await by_name(migrated_database, name)
+    digest = hashlib.sha256(secret.encode()).hexdigest()
+    assert await secret_hash_of(migrated_database, created.id) == digest
+    again = await client.get(f"/admin/clients/{created.id}")
+    assert secret.encode() not in again.body
+
+
+@pytest.mark.asyncio
+async def test_a_public_client_is_created_without_a_secret(
+    client: Client, admin_with_mfa: str, name: str, migrated_database: Secret
+) -> None:
+    token = await as_admin(client, admin_with_mfa)
+
+    response = await client.post(
+        "/admin/clients", [*client_form(token, name), ("client_type", "public")]
+    )
+
+    assert response.status == 303
+    [created] = await by_name(migrated_database, name)
+    assert await secret_hash_of(migrated_database, created.id) is None
+
+
+@pytest_asyncio.fixture
+async def server_app(migrated_database: Secret, name: str) -> OAuthClient:
+    async with await AsyncConnection.connect(migrated_database.reveal()) as conn:
+        client = await seed_client(conn, name=name, secret="s" * 43)
+        await conn.commit()
+    return client
+
+
+@pytest.mark.asyncio
+async def test_the_admin_rotates_the_secret(
+    client: Client,
+    admin_with_mfa: str,
+    server_app: OAuthClient,
+    migrated_database: Secret,
+) -> None:
+    token = await as_admin(client, admin_with_mfa)
+    before = await secret_hash_of(migrated_database, server_app.id)
+
+    response = await client.post(
+        f"/admin/clients/{server_app.id}/secret",
+        {"csrf_token": token, "admin_password": PASSWORD},
+    )
+
+    assert response.status == 200
+    secret = secret_on(response.body.decode())
+    after = await secret_hash_of(migrated_database, server_app.id)
+    assert after != before
+    assert after == hashlib.sha256(secret.encode()).hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_rotating_with_a_wrong_password_keeps_the_secret(
+    client: Client,
+    admin_with_mfa: str,
+    server_app: OAuthClient,
+    migrated_database: Secret,
+) -> None:
+    token = await as_admin(client, admin_with_mfa)
+    before = await secret_hash_of(migrated_database, server_app.id)
+
+    response = await client.post(
+        f"/admin/clients/{server_app.id}/secret",
+        {"csrf_token": token, "admin_password": "wrong password!"},
+    )
+
+    assert response.status == 400
+    assert await secret_hash_of(migrated_database, server_app.id) == before
+
+
+@pytest.mark.asyncio
+async def test_a_member_cannot_rotate_a_secret(
+    client: Client,
+    username: str,
+    server_app: OAuthClient,
+    migrated_database: Secret,
+) -> None:
+    token = await as_member(client, username)
+    before = await secret_hash_of(migrated_database, server_app.id)
+
+    response = await client.post(
+        f"/admin/clients/{server_app.id}/secret",
+        {"csrf_token": token, "admin_password": PASSWORD},
+    )
+
+    assert response.status == 403
+    assert await secret_hash_of(migrated_database, server_app.id) == before
+    member = await user_id(migrated_database, username)
+    assert await denied_events(migrated_database, member) == [
+        "identity.oauth_client_secret_rotated"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_public_client_has_no_secret_to_rotate(
+    client: Client, admin_with_mfa: str, app: OAuthClient
+) -> None:
+    token = await as_admin(client, admin_with_mfa)
+    page = await client.get(f"/admin/clients/{app.id}")
+    assert b"/secret" not in page.body
+
+    response = await client.post(
+        f"/admin/clients/{app.id}/secret",
+        {"csrf_token": token, "admin_password": PASSWORD},
+    )
+
+    assert response.status == 400

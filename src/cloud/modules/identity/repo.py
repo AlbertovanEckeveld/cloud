@@ -690,6 +690,23 @@ async def update_oauth_client(conn: Conn, client: OAuthClient) -> None:
     )
 
 
+async def get_oauth_client_secret_hash(conn: Conn, id: uuid.UUID) -> str | None:
+    cursor = await conn.execute(
+        "SELECT secret_hash FROM oauth_clients WHERE id = %s", [id]
+    )
+    row = await cursor.fetchone()
+    return None if row is None else row[0]
+
+
+async def set_oauth_client_secret_hash(
+    conn: Conn, id: uuid.UUID, secret_hash: str
+) -> None:
+    # Only for confidential clients: the table's CHECK refuses it otherwise.
+    await conn.execute(
+        "UPDATE oauth_clients SET secret_hash = %s WHERE id = %s", [secret_hash, id]
+    )
+
+
 async def delete_oauth_client(conn: Conn, id: uuid.UUID) -> None:
     # Codes, tokens and refresh families go with it (ON DELETE CASCADE).
     await conn.execute("DELETE FROM oauth_clients WHERE id = %s", [id])

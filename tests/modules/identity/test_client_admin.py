@@ -56,7 +56,7 @@ async def create(
     redirect_uris: list[str] | None = None,
     first_party: bool = False,
 ) -> OAuthClient | None:
-    return await oidc_service.admin_create_client(
+    created = await oidc_service.admin_create_client(
         conn,
         actor.id,
         name="Notes desktop",
@@ -65,9 +65,11 @@ async def create(
         first_party=first_party,
         organization_id=None,
         minimum_role=None,
+        confidential=False,
         admin_password=password,
         ip=IP,
     )
+    return None if created is None else created.client
 
 
 async def update(
@@ -195,7 +197,11 @@ async def test_the_admin_creates_a_public_client(db: Conn, admin: User) -> None:
         [client.client_id],
     )
     assert await cursor.fetchall() == [
-        (admin.id, IP, {"first_party": True, "redirect_uris": 1, **OPEN})
+        (
+            admin.id,
+            IP,
+            {"first_party": True, "redirect_uris": 1, "client_type": "public", **OPEN},
+        )
     ]
 
 

@@ -1,5 +1,6 @@
 """Test helpers for identity: users without going through an admin."""
 
+import hashlib
 import secrets
 import uuid
 
@@ -46,21 +47,27 @@ async def seed_client(
     name: str = "Testapp",
     organization: Organization | None = None,
     minimum_role: Role = Role.MEMBER,
+    secret: str | None = None,
 ) -> OAuthClient:
-    """A public client, inserted directly; open to everyone unless an
-    organization is given."""
+    """Inserted directly; open to everyone unless an organization is given.
+
+    Public, unless a secret is given: then confidential, with its hash.
+    """
     client = OAuthClient(
         id=uuid.uuid7(),
         client_id=secrets.token_urlsafe(16),
         name=name,
-        client_type=ClientType.PUBLIC,
+        client_type=ClientType.PUBLIC if secret is None else ClientType.CONFIDENTIAL,
         redirect_uris=(redirect_uri,),
         scopes=scopes,
         first_party=first_party,
         organization_id=None if organization is None else organization.id,
         minimum_role=None if organization is None else minimum_role,
     )
-    await repo.insert_oauth_client(conn, client)
+    secret_hash = (
+        None if secret is None else hashlib.sha256(secret.encode()).hexdigest()
+    )
+    await repo.insert_oauth_client(conn, client, secret_hash)
     return client
 
 

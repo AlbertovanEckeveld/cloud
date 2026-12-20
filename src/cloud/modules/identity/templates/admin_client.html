@@ -4,9 +4,16 @@
   <h1>{{ client.name }}</h1>
   <p><a href="/admin/clients">Alle apps</a></p>
   {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  {% if new_secret %}
+    <section role="status">
+      <h2>Geheime sleutel</h2>
+      <p>Kopieer hem nu naar de app: hij wordt niet opgeslagen en niet meer getoond.</p>
+      <p><code>{{ new_secret }}</code></p>
+    </section>
+  {% endif %}
   <ul>
     <li>Client-ID: <code>{{ client.client_id }}</code> (vul dit in bij de app)</li>
-    <li>Soort: openbaar (PKCE, zonder geheime sleutel)</li>
+    <li>Soort: {% if client.client_type == "confidential" %}vertrouwelijk (PKCE én geheime sleutel, via HTTP Basic){% else %}openbaar (PKCE, zonder geheime sleutel){% endif %}</li>
     <li>Redirect-URI's:
       <ul>{% for uri in client.redirect_uris %}<li><code>{{ uri }}</code></li>{% endfor %}</ul>
     </li>
@@ -27,6 +34,18 @@
     </p>
     <button type="submit">Opslaan</button>
   </form>
+  {% if client.client_type == "confidential" %}
+    <h2>Nieuwe geheime sleutel</h2>
+    <p>De oude sleutel werkt meteen niet meer: zet de nieuwe direct in de app.</p>
+    <form method="post" action="/admin/clients/{{ client.id }}/secret">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <p>
+        <label for="secret-admin-password">Je wachtwoord</label>
+        <input id="secret-admin-password" name="admin_password" type="password" autocomplete="current-password" maxlength="256" required>
+      </p>
+      <button type="submit">Nieuwe sleutel maken</button>
+    </form>
+  {% endif %}
   <h2>Verwijderen</h2>
   <p>De app kan niemand meer laten inloggen; alle gebruikers worden er uitgelogd.</p>
   <form method="post" action="/admin/clients/{{ client.id }}/delete">

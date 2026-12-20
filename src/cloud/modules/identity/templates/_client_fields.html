@@ -1,4 +1,4 @@
-{# The fields of a client, for creating and for changing one: needs `draft`, `scopes_supported`, `organizations`, `roles` and `everyone`. #}
+{# The fields of a client, for creating and for changing one: needs `draft`, `scopes_supported`, `organizations`, `roles` and `everyone`; `creating` adds the client type, which cannot change later. #}
 <p>
   <label for="name">Naam (zichtbaar op het toestemmingsscherm)</label>
   <input id="name" name="name" value="{{ draft.name }}" autocomplete="off" maxlength="100" required>
@@ -40,3 +40,16 @@
     {% endfor %}
   </select>
 </p>
+{% if creating %}
+<fieldset>
+  <legend>Soort app</legend>
+  <label>
+    <input type="radio" name="client_type" value="public"{% if not draft.confidential %} checked{% endif %}>
+    Openbaar: draait bij de gebruiker (browser, desktop, telefoon), alleen PKCE
+  </label>
+  <label>
+    <input type="radio" name="client_type" value="confidential"{% if draft.confidential %} checked{% endif %}>
+    Vertrouwelijk: draait op een server (zoals Proxmox), PKCE én een geheime sleutel
+  </label>
+</fieldset>
+{% endif %}

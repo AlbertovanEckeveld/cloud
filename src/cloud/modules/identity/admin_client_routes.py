@@ -16,7 +16,7 @@ from starlette.routing import Route
 from cloud.core.auth import CurrentUser, current_user
 from cloud.core.db import Pool
 from cloud.modules.identity import oidc_service, service
-from cloud.modules.identity.models import OAuthClient, Organization, Role
+from cloud.modules.identity.models import ClientType, OAuthClient, Organization, Role
 from cloud.modules.identity.oauth_server import SCOPES_SUPPORTED
 from cloud.modules.identity.web import (
     MAX_NAME_INPUT,
@@ -40,8 +40,10 @@ CLIENT_NOT_SAVED = (
 )
 EVERYONE = "everyone"
 MAX_ACCESS_INPUT = 36  # a UUID
-# csrf, name, redirect URIs, four scopes, first party, access, role, password.
-MAX_CLIENT_FIELDS = 12
+# csrf, name, redirect URIs, four scopes, first party, access, role, type,
+# password.
+MAX_CLIENT_FIELDS = 13
+CONFIDENTIAL = "confidential"
 
 type AccessRule = tuple[uuid.UUID | None, Role | None]
 
@@ -57,6 +59,8 @@ class ClientForm:
     # As typed: "" (not chosen yet), EVERYONE or an organization's id.
     access: str
     minimum_role: str
+    # Only read when creating: a client keeps its type.
+    confidential: bool
 
 
 async def admin_clients(request: Request) -> Response:
@@ -97,6 +101,7 @@ async def admin_create_client(request: Request) -> Response:
                 first_party=form.first_party,
                 organization_id=rule[0],
                 minimum_role=rule[1],
+                confidential=form.confidential,
                 admin_password=admin_password,
                 ip=client_ip(request),
             )
@@ -117,7 +122,12 @@ async def admin_create_client(request: Request) -> Response:
         return await _clients_page_or_denied(
             request, actor, attempted, REAUTH_FAILED, 400, form
         )
-    return RedirectResponse(f"/admin/clients/{created.id}", status_code=303)
+    if created.secret is not None:
+        # Shown once, in this answer (no-store): it is not kept anywhere.
+        return await _client_page(
+            request, actor, created.client.id, new_secret=created.secret
+        )
+    return RedirectResponse(f"/admin/clients/{created.client.id}", status_code=303)
 
 
 async def admin_client(request: Request) -> Response:
@@ -171,6 +181,36 @@ async def admin_update_client(request: Request) -> Response:
             request, actor, target, attempted, REAUTH_FAILED, 400, form
         )
     return RedirectResponse(f"/admin/clients/{target}", status_code=303)
+
+
+async def admin_rotate_secret(request: Request) -> Response:
+    actor = current_user(request)
+    if actor is None:
+        return RedirectResponse("/login", status_code=303)
+    target: uuid.UUID = request.path_params["client_id"]
+    attempted = "identity.oauth_client_secret_rotated"
+    admin_password = (await checked_form(request)).get("admin_password")
+    if not isinstance(admin_password, str) or len(admin_password) > MAX_PASSWORD_INPUT:
+        return await _client_page_or_denied(
+            request, actor, target, attempted, REAUTH_FAILED, 400
+        )
+    pool: Pool = request.state.db_pool
+    try:
+        async with pool.connection() as conn:
+            secret = await oidc_service.admin_rotate_secret(
+                conn,
+                actor.id,
+                target,
+                admin_password=admin_password,
+                ip=client_ip(request),
+            )
+    except service.IdentityError as error:
+        return await _change_failed(request, actor, target, attempted, error, None)
+    if secret is None:
+        return await _client_page_or_denied(
+            request, actor, target, attempted, REAUTH_FAILED, 400
+        )
+    return await _client_page(request, actor, target, new_secret=secret)
 
 
 async def admin_delete_client(request: Request) -> Response:
@@ -238,6 +278,7 @@ def _parse_client_form(form: FormData) -> tuple[ClientForm, str] | None:
         first_party=form.get("first_party") == "on",
         access=access,
         minimum_role=role,
+        confidential=form.get("client_type") == CONFIDENTIAL,
     )
     return typed, admin_password
 
@@ -335,6 +376,7 @@ async def _client_page(
     error: str | None = None,
     status_code: int = 200,
     form: ClientForm | None = None,
+    new_secret: str | None = None,
 ) -> Response:
     pool: Pool = request.state.db_pool
     async with pool.connection() as conn:
@@ -354,6 +396,7 @@ async def _client_page(
         "scopes_supported": SCOPES_SUPPORTED,
         "roles": ROLES,
         "everyone": EVERYONE,
+        "new_secret": new_secret,
         "error": error,
     }
     return page(request, "admin_client.html", context, status_code=status_code)
@@ -384,6 +427,7 @@ def _draft_of(client: OAuthClient) -> ClientForm:
         if client.organization_id is None
         else str(client.organization_id),
         minimum_role="" if client.minimum_role is None else client.minimum_role,
+        confidential=client.client_type is ClientType.CONFIDENTIAL,
     )
 
 
@@ -406,6 +450,7 @@ _NEW_CLIENT = ClientForm(
     first_party=False,
     access="",  # no default: the admin chooses who may log in
     minimum_role=Role.MEMBER,
+    confidential=False,
 )
 ROLES = (
     (Role.MEMBER, "lid"),
@@ -420,5 +465,8 @@ routes = [
     Route("/admin/clients/{client_id:uuid}", admin_update_client, methods=["POST"]),
     Route(
         "/admin/clients/{client_id:uuid}/delete", admin_delete_client, methods=["POST"]
+    ),
+    Route(
+        "/admin/clients/{client_id:uuid}/secret", admin_rotate_secret, methods=["POST"]
     ),
 ]

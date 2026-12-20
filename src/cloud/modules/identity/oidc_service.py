@@ -11,7 +11,7 @@ import re
 import secrets
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from ipaddress import IPv4Address, IPv6Address
 from urllib.parse import urlsplit
@@ -42,6 +42,7 @@ from cloud.modules.identity.oauth_server import (
     OAuthRequest,
     Revocable,
     check_authorization,
+    client_id_of,
     issue_token,
     revoke_token,
     user_claims,
@@ -164,9 +165,11 @@ async def token(
     client = code = refresh = user = refresh_hash = None
     owner: AuthorizationCode | RefreshToken | None = None
     shut_out = False
+    secret_hash = None
     if not request.repeats_a_parameter:  # refused by issue_token
         data = request.payload.data
-        client = await _client(conn, data.get("client_id", ""))
+        client = await _client(conn, client_id_of(request))
+        secret_hash = await _secret_hash(conn, client)
         grant_type = data.get("grant_type")
         if client is not None and grant_type == "authorization_code":
             value = data.get("code", "")
@@ -187,6 +190,7 @@ async def token(
                 user = None  # issue_token refuses: invalid_grant
     context = Context(
         client=client,
+        client_secret_hash=secret_hash,
         code=code,
         refresh=refresh,
         user=user,
@@ -254,16 +258,17 @@ async def revoke(conn: Conn, request: OAuthRequest) -> OAuthReply:
     A refresh token ends its whole family, an access token only itself. An
     unknown token gets the same 200: the answer says nothing about it.
     """
-    client = token_hash = None
+    client = token_hash = secret_hash = None
     target: Revocable | None = None
     if not request.repeats_a_parameter:  # refused by revoke_token
         data = request.payload.data
-        client = await _client(conn, data.get("client_id", ""))
+        client = await _client(conn, client_id_of(request))
+        secret_hash = await _secret_hash(conn, client)
         value = data.get("token", "")
         if client is not None and 0 < len(value) <= MAX_REVOKE_TOKEN_LENGTH:
             token_hash = _digest(value)
             target = await _revocable(conn, token_hash)
-    context = Context(client=client, revocable=target)
+    context = Context(client=client, client_secret_hash=secret_hash, revocable=target)
     reply = revoke_token(context, request)
     revoked = context.revoked
     if revoked is not None and client is not None and token_hash is not None:
@@ -344,6 +349,13 @@ class UnknownClientError(IdentityError):
     """No OAuth client with this id (for the admin pages)."""
 
 
+@dataclass(frozen=True, slots=True)
+class ClientCreated:
+    client: OAuthClient
+    # Shown once to the admin; never logged, so left out of repr.
+    secret: str | None = field(repr=False)
+
+
 async def create_client(
     conn: Conn,
     *,
@@ -353,10 +365,12 @@ async def create_client(
     first_party: bool,
     organization_id: uuid.UUID | None,
     minimum_role: Role | None,
+    secret_hash: str | None = None,
     actor_id: uuid.UUID | None = None,
     ip: IPv4Address | IPv6Address | None = None,
 ) -> OAuthClient:
-    """Register a public client (PKCE, no secret).
+    """Register a client: public (PKCE only), or confidential with the hash
+    of its secret (PKCE and the secret).
 
     Unchecked who asks: for the server's CLI. The admin page goes through
     admin_create_client.
@@ -365,7 +379,9 @@ async def create_client(
         id=uuid.uuid7(),
         client_id=secrets.token_urlsafe(24),
         name=_check_client_name(name),
-        client_type=ClientType.PUBLIC,
+        client_type=ClientType.PUBLIC
+        if secret_hash is None
+        else ClientType.CONFIDENTIAL,
         redirect_uris=_check_redirect_uris(redirect_uris),
         scopes=_check_scopes(scopes),
         first_party=first_party,
@@ -373,14 +389,18 @@ async def create_client(
         minimum_role=minimum_role,
     )
     await _check_access(conn, organization_id, minimum_role)
-    await repo.insert_oauth_client(conn, client)
+    await repo.insert_oauth_client(conn, client, secret_hash)
     await _audit_client(
         conn,
         "identity.oauth_client_created",
         client,
         actor_id,
         ip,
-        {"first_party": first_party, "redirect_uris": len(redirect_uris)},
+        {
+            "first_party": first_party,
+            "redirect_uris": len(redirect_uris),
+            "client_type": client.client_type.value,
+        },
     )
     return client
 
@@ -419,10 +439,12 @@ async def admin_create_client(
     first_party: bool,
     organization_id: uuid.UUID | None,
     minimum_role: Role | None,
+    confidential: bool,
     admin_password: str,
     ip: IPv4Address | IPv6Address | None,
-) -> OAuthClient | None:
-    """None if the password was wrong.
+) -> ClientCreated | None:
+    """None if the password was wrong; a confidential client's secret is
+    in the answer, and nowhere else ever again.
 
     The password again because a client decides where codes go: a stolen
     session must not be enough to send everyone's logins elsewhere.
@@ -435,7 +457,8 @@ async def admin_create_client(
     await _check_access(conn, organization_id, minimum_role)
     if not await _confirmed(conn, actor_id, admin_password, ip):
         return None
-    return await create_client(
+    secret = _new_secret() if confidential else None
+    client = await create_client(
         conn,
         name=name,
         redirect_uris=redirect_uris,
@@ -443,9 +466,47 @@ async def admin_create_client(
         first_party=first_party,
         organization_id=organization_id,
         minimum_role=minimum_role,
+        secret_hash=None if secret is None else _secret_digest(secret),
         actor_id=actor_id,
         ip=ip,
     )
+    return ClientCreated(client=client, secret=secret)
+
+
+async def admin_rotate_secret(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    id: uuid.UUID,
+    *,
+    admin_password: str,
+    ip: IPv4Address | IPv6Address | None,
+) -> str | None:
+    """A new secret for a confidential client; the old one stops at once.
+
+    None if the password was wrong. Grants stay: a secret alone gets no
+    tokens (PKCE and a code, or a refresh token, are needed as well).
+    """
+    client = await client_for_admin(conn, actor_id, id)
+    if client.client_type is not ClientType.CONFIDENTIAL:
+        raise InvalidInputError("only a confidential client has a secret")
+    if not await _confirmed(conn, actor_id, admin_password, ip):
+        return None
+    secret = _new_secret()
+    await repo.set_oauth_client_secret_hash(conn, id, _secret_digest(secret))
+    await _audit_client(
+        conn, "identity.oauth_client_secret_rotated", client, actor_id, ip
+    )
+    return secret
+
+
+def _new_secret() -> str:
+    return secrets.token_urlsafe(32)  # 256 random bits
+
+
+def _secret_digest(secret: str) -> str:
+    # 256 random bits need no slow hash (that is for passwords people pick);
+    # Argon2 here would only make every /token call slow.
+    return hashlib.sha256(secret.encode()).hexdigest()
 
 
 async def admin_update_client(
@@ -630,6 +691,12 @@ def _is_ip(host: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+async def _secret_hash(conn: Conn, client: OAuthClient | None) -> str | None:
+    if client is None or client.client_type is not ClientType.CONFIDENTIAL:
+        return None
+    return await repo.get_oauth_client_secret_hash(conn, client.id)
 
 
 async def _client(conn: Conn, client_id: str) -> OAuthClient | None:

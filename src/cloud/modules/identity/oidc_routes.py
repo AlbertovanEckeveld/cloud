@@ -110,8 +110,9 @@ async def _authorize(
 async def token(request: Request) -> Response:
     """Called by the app itself, not a browser: no cookies, no CSRF token.
 
-    The client proves itself with the PKCE verifier. Cross-site browser
-    requests are refused by the origin check, on purpose: no CORS.
+    The client proves itself with the PKCE verifier, and a confidential one
+    with its secret too (HTTP Basic). Cross-site browser requests are
+    refused by the origin check, on purpose: no CORS.
     """
     oauth_request = await _app_request(request, "/token")
     if oauth_request is None:
@@ -157,7 +158,10 @@ async def _app_request(request: Request, path: str) -> OAuthRequest | None:
 
 
 def _token_reply(reply: OAuthReply) -> Response:
-    return JSONResponse(reply.body, status_code=reply.status, headers=NO_STORE)
+    headers = dict(NO_STORE)
+    if reply.challenge is not None:  # a failed client_secret_basic
+        headers["WWW-Authenticate"] = reply.challenge
+    return JSONResponse(reply.body, status_code=reply.status, headers=headers)
 
 
 async def userinfo(request: Request) -> Response:

@@ -26,7 +26,7 @@
   <h2>Nieuwe app</h2>
   <form method="post" action="/admin/clients">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    {% include "_client_fields.html" %}
+    {% with creating=true %}{% include "_client_fields.html" %}{% endwith %}
     <p>
       <label for="admin-password">Je wachtwoord</label>
       <input id="admin-password" name="admin_password" type="password" autocomplete="current-password" maxlength="256" required>

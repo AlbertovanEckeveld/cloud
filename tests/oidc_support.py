@@ -100,11 +100,22 @@ def fields(
     return [(k, v) for k, v in values.items() if v != "-"]  # "-": leave it out
 
 
-async def exchange(conn: Conn, form: list[tuple[str, str]]) -> OAuthReply:
+def basic(client: OAuthClient, secret: str) -> dict[str, str]:
+    """client_secret_basic (RFC 6749 2.3.1), with the header name as sent."""
+    pair = f"{client.client_id}:{secret}".encode()
+    return {"authorization": "Basic " + base64.b64encode(pair).decode()}
+
+
+async def exchange(
+    conn: Conn, form: list[tuple[str, str]], headers: dict[str, str] | None = None
+) -> OAuthReply:
     request = OAuthRequest(
         method="POST",
         uri=f"{ISSUER}/token",
-        headers={"content-type": "application/x-www-form-urlencoded"},
+        headers={
+            "content-type": "application/x-www-form-urlencoded",
+            **(headers or {}),
+        },
         query=[],
         form=form,
         from_query=False,

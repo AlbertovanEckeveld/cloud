@@ -39,7 +39,11 @@ def test_only_what_is_implemented_is_published() -> None:
         "refresh_token",
     ]
     assert document["code_challenge_methods_supported"] == ["S256"]
-    assert document["token_endpoint_auth_methods_supported"] == ["none"]
+    # A secret by HTTP Basic for confidential clients, PKCE only for public ones.
+    assert document["token_endpoint_auth_methods_supported"] == [
+        "client_secret_basic",
+        "none",
+    ]
     assert document["id_token_signing_alg_values_supported"] == ["RS256"]
     assert document["subject_types_supported"] == ["public"]
     assert document["scopes_supported"] == [

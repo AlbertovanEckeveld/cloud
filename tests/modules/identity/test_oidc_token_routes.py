@@ -145,3 +145,30 @@ async def test_a_browser_page_on_another_site_cannot_call_token(
 @pytest.mark.asyncio
 async def test_token_only_takes_post(client: Client) -> None:
     assert (await client.get("/token")).status == 405
+
+
+@pytest.mark.asyncio
+async def test_a_wrong_client_secret_gets_a_basic_challenge(
+    client: Client, migrated_database: Secret
+) -> None:
+    # RFC 6749 5.2: a client that tried the Authorization header gets 401
+    # with WWW-Authenticate. Starlette lowercases the header name on the way.
+    async with await AsyncConnection.connect(migrated_database.reveal()) as conn:
+        app = await seed_client(conn, redirect_uri=REDIRECT, secret="s" * 43)
+        await conn.commit()
+    pair = base64.b64encode(f"{app.client_id}:{'t' * 43}".encode())
+    try:
+        response = await client.post(
+            "/token",
+            {"grant_type": "authorization_code", "code": "x", "code_verifier": "y"},
+            [(b"authorization", b"Basic " + pair)],
+        )
+    finally:
+        async with await AsyncConnection.connect(migrated_database.reveal()) as conn:
+            await conn.execute("DELETE FROM oauth_clients WHERE id = %s", [app.id])
+            await conn.commit()
+
+    assert response.status == 401
+    assert json_of(response)["error"] == "invalid_client"
+    assert response.headers["www-authenticate"].startswith("Basic ")
+    assert response.headers["cache-control"] == "no-store"

@@ -288,7 +288,7 @@ async def create(
     organization_id: uuid.UUID | None,
     minimum_role: Role | None,
 ) -> OAuthClient | None:
-    return await oidc_service.admin_create_client(
+    created = await oidc_service.admin_create_client(
         conn,
         actor.id,
         name="Family photos",
@@ -297,9 +297,11 @@ async def create(
         first_party=False,
         organization_id=organization_id,
         minimum_role=minimum_role,
+        confidential=False,
         admin_password=PASSWORD,
         ip=IP,
     )
+    return None if created is None else created.client
 
 
 @pytest.mark.asyncio

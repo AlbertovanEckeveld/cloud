@@ -15,6 +15,8 @@ request URL from our own origin (Authlib demands https, and behind the
 proxy the app sees http); and only hashes of codes and tokens are stored.
 """
 
+import hashlib
+import hmac
 import secrets
 import time
 import uuid
@@ -27,11 +29,13 @@ from typing import Any  # Authlib is untyped; see the module docstring.
 from authlib.oauth2 import AuthorizationServer, OAuth2Error, OAuth2Request
 from authlib.oauth2.rfc6749 import (
     ClientMixin,
+    InvalidClientError,
     InvalidGrantError,
     InvalidRequestError,
     OAuth2Payload,
     grants,
 )
+from authlib.oauth2.rfc6749.util import extract_basic_authorization
 from authlib.oauth2.rfc7009 import RevocationEndpoint
 from authlib.oauth2.rfc7636 import CodeChallenge
 from authlib.oidc.core import AuthorizationCodeMixin, OpenIDCode
@@ -52,6 +56,10 @@ from cloud.modules.identity.models import (
 from cloud.modules.identity.signing_keys import ALGORITHM
 
 SCOPES_SUPPORTED = ("openid", "profile", "email", "offline_access")
+# Confidential clients: HTTP Basic only. client_secret_post is left out: a
+# secret in the body is more easily logged, and the apps we know send Basic.
+CLIENT_AUTH_METHODS = ("client_secret_basic", "none")
+MAX_CLIENT_SECRET_LENGTH = 100  # ours are 43 characters
 S256_LENGTH = 43
 MAX_NONCE_LENGTH = 255  # as the database allows
 CLAIMS_SUPPORTED = (
@@ -85,6 +93,8 @@ class OAuthReply:
     status: int
     body: Mapping[str, object] | str
     location: str | None  # where to send the browser, if anywhere
+    # WWW-Authenticate, after a failed client_secret_basic (RFC 6749 5.2).
+    challenge: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,6 +130,8 @@ class Context:
     signer: IdTokenSigner | None = None
     new_access_tokens: list[NewAccessToken] = field(default_factory=list)
     new_refresh_tokens: list[NewRefreshToken] = field(default_factory=list)
+    # A confidential client's secret, as stored: its SHA-256, in hex.
+    client_secret_hash: str | None = None
     # /revoke: found by its hash beforehand; set to revoked if Authlib agrees
     revocable: Revocable | None = None
     revoked: Revocable | None = None
@@ -142,7 +154,7 @@ class OAuthRequest(OAuth2Request):  # type: ignore[misc]  # Authlib is untyped
         /authorize (also when the consent form posts back), the body for
         /token. Never both, so one cannot stand in for the other.
         """
-        super().__init__(method, uri, headers=dict(headers))
+        super().__init__(method, uri, headers=_Headers(headers))
         self._args = dict(query)
         self._form = dict(form)
         self.payload = _Payload(query if from_query else form)
@@ -158,6 +170,38 @@ class OAuthRequest(OAuth2Request):  # type: ignore[misc]  # Authlib is untyped
     @property
     def repeats_a_parameter(self) -> bool:
         return any(len(values) > 1 for values in self.payload.datalist.values())
+
+
+class _Headers(dict[str, str]):
+    """Header names ignore case (RFC 9110 5.1); Authlib asks for
+    "Authorization", Starlette gives "authorization"."""
+
+    def __init__(self, headers: Mapping[str, str]) -> None:
+        super().__init__((name.lower(), value) for name, value in headers.items())
+
+    def __getitem__(self, name: str) -> str:
+        return super().__getitem__(name.lower())
+
+    def __contains__(self, name: object) -> bool:
+        return isinstance(name, str) and super().__contains__(name.lower())
+
+    def get(self, name: str, default: Any = None) -> Any:  # dict's own signature
+        return super().get(name.lower(), default)
+
+
+def client_id_of(request: OAuthRequest) -> str:
+    """Which client a /token or /revoke request is from: "" if unclear.
+
+    In the Basic header (client_secret_basic) or the form (none). Both, for
+    two different clients, is refused: the one checked must be the one used.
+    """
+    from_header, _ = extract_basic_authorization(request.headers)
+    from_form = request.payload.data.get("client_id", "")
+    if from_header is None:
+        return from_form
+    if from_form and from_form != from_header:
+        return ""
+    return str(from_header)
 
 
 class _Payload(OAuth2Payload):  # type: ignore[misc]  # Authlib is untyped
@@ -178,8 +222,9 @@ class _Payload(OAuth2Payload):  # type: ignore[misc]  # Authlib is untyped
 
 
 class _Client(ClientMixin):  # type: ignore[misc]  # Authlib is untyped
-    def __init__(self, client: OAuthClient) -> None:
+    def __init__(self, client: OAuthClient, secret_hash: str | None) -> None:
         self.client = client
+        self.secret_hash = secret_hash
 
     def get_client_id(self) -> str:
         return self.client.client_id
@@ -197,10 +242,21 @@ class _Client(ClientMixin):  # type: ignore[misc]  # Authlib is untyped
         return redirect_uri in self.client.redirect_uris  # exact (RFC 9700)
 
     def check_client_secret(self, client_secret: str) -> bool:
-        return False  # confidential clients follow with client management (G4)
+        if (
+            self.client.client_type is not ClientType.CONFIDENTIAL
+            or self.secret_hash is None
+            or len(client_secret) > MAX_CLIENT_SECRET_LENGTH
+        ):
+            return False
+        typed = hashlib.sha256(client_secret.encode()).hexdigest()
+        return hmac.compare_digest(typed, self.secret_hash)
 
     def check_endpoint_auth_method(self, method: str, endpoint: str) -> bool:
-        return self.client.client_type is ClientType.PUBLIC and method == "none"
+        # One method per type: a confidential client can never fall back to
+        # "none", so leaving the secret out is no way around it.
+        if self.client.client_type is ClientType.CONFIDENTIAL:
+            return method == "client_secret_basic"
+        return method == "none"
 
     def check_response_type(self, response_type: str) -> bool:
         return response_type == "code"
@@ -232,7 +288,7 @@ class _Code(AuthorizationCodeMixin):  # type: ignore[misc]  # Authlib is untyped
 
 
 class _AuthorizationCodeGrant(grants.AuthorizationCodeGrant):  # type: ignore[misc]  # untyped
-    TOKEN_ENDPOINT_AUTH_METHODS = ["none"]
+    TOKEN_ENDPOINT_AUTH_METHODS = list(CLIENT_AUTH_METHODS)
 
     def query_authorization_code(self, code: str, client: _Client) -> _Code | None:
         # The service took it out of the database by the hash of this code.
@@ -289,7 +345,7 @@ class _Refresh:
 
 
 class _RefreshTokenGrant(grants.RefreshTokenGrant):  # type: ignore[misc]  # untyped
-    TOKEN_ENDPOINT_AUTH_METHODS = ["none"]
+    TOKEN_ENDPOINT_AUTH_METHODS = list(CLIENT_AUTH_METHODS)
     INCLUDE_NEW_REFRESH_TOKEN = True  # rotation: every use gives a new one
 
     def authenticate_refresh_token(self, refresh_token: str) -> _Refresh | None:
@@ -323,7 +379,7 @@ class _RevocableToken:
 
 
 class _Revocation(RevocationEndpoint):  # type: ignore[misc]  # Authlib is untyped
-    CLIENT_AUTH_METHODS = ["none"]
+    CLIENT_AUTH_METHODS = list(CLIENT_AUTH_METHODS)
 
     def query_token(
         self, token_string: str, token_type_hint: str | None
@@ -430,10 +486,10 @@ def discovery_document(issuer: str) -> dict[str, object]:
         "response_modes_supported": ["query"],
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "revocation_endpoint": f"{issuer}/revoke",
-        "revocation_endpoint_auth_methods_supported": ["none"],
+        "revocation_endpoint_auth_methods_supported": list(CLIENT_AUTH_METHODS),
         "subject_types_supported": ["public"],
         "id_token_signing_alg_values_supported": [ALGORITHM],
-        "token_endpoint_auth_methods_supported": ["none"],
+        "token_endpoint_auth_methods_supported": list(CLIENT_AUTH_METHODS),
         "code_challenge_methods_supported": ["S256"],
         "claims_supported": list(CLAIMS_SUPPORTED),
         # Not implemented; the spec's default for request_uri is true.
@@ -484,7 +540,7 @@ class _Server(AuthorizationServer):  # type: ignore[misc]  # Authlib is untyped
         client = self.context.client
         if client is None or client.client_id != client_id:
             return None
-        return _Client(client)
+        return _Client(client, self.context.client_secret_hash)
 
     def create_oauth2_request(self, request: OAuthRequest) -> OAuthRequest:
         return request  # already built by the caller
@@ -493,7 +549,12 @@ class _Server(AuthorizationServer):  # type: ignore[misc]  # Authlib is untyped
         self, status_code: int, payload: Any, headers: list[tuple[str, str]]
     ) -> OAuthReply:
         location = next((v for k, v in headers if k.lower() == "location"), None)
-        return OAuthReply(status=status_code, body=payload, location=location)
+        challenge = next(
+            (v for k, v in headers if k.lower() == "www-authenticate"), None
+        )
+        return OAuthReply(
+            status=status_code, body=payload, location=location, challenge=challenge
+        )
 
     def save_token(self, token: dict[str, Any], request: OAuthRequest) -> None:
         user: User = request.user
@@ -601,6 +662,8 @@ def issue_token(context: Context, request: OAuthRequest) -> OAuthReply:
     server = _Server(context)
     if request.repeats_a_parameter:
         return _repeated(server, request)
+    if _public_with_a_secret(context, request):
+        return _two_methods(server, request)
     reply: OAuthReply = server.create_token_response(request)
     return reply
 
@@ -610,6 +673,8 @@ def revoke_token(context: Context, request: OAuthRequest) -> OAuthReply:
     server = _Server(context)
     if request.repeats_a_parameter:
         return _repeated(server, request)
+    if _public_with_a_secret(context, request):
+        return _two_methods(server, request)
     reply: OAuthReply = server.create_endpoint_response("revocation", request)
     return reply
 
@@ -618,5 +683,24 @@ def _repeated(server: _Server, request: OAuthRequest) -> OAuthReply:
     # RFC 6749 3.2. Authlib reads some values first-wins and others
     # last-wins, so a repeated one could stand in for the checked one.
     error = InvalidRequestError("a parameter is repeated")
+    refused: OAuthReply = server.handle_error_response(request, error)
+    return refused
+
+
+def _public_with_a_secret(context: Context, request: OAuthRequest) -> bool:
+    """A public client that sends a Basic header all the same.
+
+    Authlib would ignore the header and accept the client as "none"; one
+    request uses one method (RFC 6749 2.3), so it is refused instead.
+    """
+    client_id, _ = extract_basic_authorization(request.headers)
+    client = context.client
+    return client_id is not None and (
+        client is None or client.client_type is ClientType.PUBLIC
+    )
+
+
+def _two_methods(server: _Server, request: OAuthRequest) -> OAuthReply:
+    error = InvalidClientError("this client has no secret", status_code=401)
     refused: OAuthReply = server.handle_error_response(request, error)
     return refused

@@ -208,3 +208,25 @@ we met de OpenID-conformance-suite.
   zou haar apps ongemerkt voor iedereen openzetten.
 - **Apps blijven van het platform, niet van de organisatie:** organisatiebeheerders
   registreren geen apps (dat zou hen redirect-URI's laten kiezen). Kan later.
+
+## Aanvulling (2026-12-21): vertrouwelijke clients (G4b)
+
+- **Een app op een server (zoals Proxmox) krijgt naast PKCE een geheime
+  sleutel.** De soort kies je bij het aanmaken en blijft daarna vast; een
+  andere soort is een nieuwe client.
+- **De sleutel:** 256 willekeurige bits, één keer getoond (in het antwoord op
+  aanmaken of vernieuwen, `no-store`), nooit gelogd of in de audit-trail.
+  Opgeslagen als SHA-256 en vergeleken in constante tijd. Het commentaar in
+  migratie 013 noemt Argon2; dat is bewust niet zo: Argon2 is voor
+  wachtwoorden die mensen kiezen, en zou hier elke `/token`-aanroep traag
+  maken zonder iets toe te voegen.
+- **Alleen `client_secret_basic`**, bij `/token` en `/revoke`.
+  `client_secret_post` niet: een sleutel in de body komt makkelijker in logs,
+  en de apps die we kennen sturen Basic. Een vertrouwelijke client kan nooit
+  terugvallen op `none`; een openbare client die toch een Basic-header stuurt
+  wordt geweigerd (één methode per verzoek, RFC 6749 §2.3). Bij een mislukte
+  Basic-aanmelding volgt 401 met `WWW-Authenticate` (§5.2).
+- **PKCE blijft verplicht**, ook met sleutel (RFC 9700).
+- **Een nieuwe sleutel maakt de oude meteen ongeldig.** Toegekende toegang
+  blijft: een sleutel alleen geeft geen tokens. `make create-client` maakt
+  alleen openbare clients.
