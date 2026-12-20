@@ -3,9 +3,12 @@ from starlette.applications import Starlette
 from starlette.types import Message, Scope
 
 from cloud.app import build_app, create_app
-from cloud.core.config import Config, Environment
+from cloud.core.config import Config, Environment, Secret
 
-PRODUCTION = Config(environment=Environment.PRODUCTION, debug=False)
+DB_URL = Secret("postgresql://user:pw-not-real@db.invalid:5432/app")
+PRODUCTION = Config(
+    environment=Environment.PRODUCTION, debug=False, database_url=DB_URL
+)
 
 
 async def request(app: Starlette, method: str, path: str) -> tuple[int, bytes]:
@@ -60,7 +63,9 @@ async def test_unknown_path_is_not_found() -> None:
 
 
 def test_debug_follows_config() -> None:
-    development = Config(environment=Environment.DEVELOPMENT, debug=True)
+    development = Config(
+        environment=Environment.DEVELOPMENT, debug=True, database_url=DB_URL
+    )
 
     assert create_app(development).debug is True
     assert create_app(PRODUCTION).debug is False
@@ -69,5 +74,6 @@ def test_debug_follows_config() -> None:
 def test_build_app_reads_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CLOUD_ENV", "development")
     monkeypatch.setenv("CLOUD_DEBUG", "true")
+    monkeypatch.setenv("DATABASE_URL", DB_URL.reveal())
 
     assert build_app().debug is True
