@@ -1,5 +1,6 @@
 """HTTP helpers shared by the identity pages: forms, pages, audit of refusals."""
 
+import base64
 import ipaddress
 import uuid
 from collections.abc import Mapping
@@ -28,6 +29,12 @@ TOO_MANY_ATTEMPTS = (
 )
 REAUTH_FAILED = "Het wachtwoord klopt niet."
 NO_SUCH_USER = "Er is geen gebruiker met deze naam."
+# Where to go after logging in: an /authorize request that found nobody
+# logged in. Only ever such a local path (no open redirect).
+RETURN_COOKIE = "__Host-return"
+RETURN_PREFIX = "/authorize?"
+MAX_RETURN_LENGTH = 2048
+RETURN_MAX_AGE = 600
 
 
 async def denied(
@@ -87,3 +94,50 @@ def client_ip(request: Request) -> IPv4Address | IPv6Address | None:
         return ipaddress.ip_address(request.client.host)
     except ValueError:
         return None
+
+
+def set_cookie(response: Response, name: str, value: str, max_age: int) -> None:
+    response.set_cookie(
+        name,
+        value,
+        max_age=max_age,
+        path="/",
+        secure=True,
+        httponly=True,
+        samesite="lax",
+    )
+
+
+def delete_cookie(response: Response, name: str) -> None:
+    # Secure is required: a browser only removes a __Host- cookie with it.
+    response.delete_cookie(name, path="/", secure=True, httponly=True)
+
+
+def remember_return_path(response: Response, path: str) -> None:
+    """Have the home page send the user to `path` after the next login."""
+    if _valid_return_path(path):
+        # base64url: query characters never clash with the cookie syntax.
+        encoded = base64.urlsafe_b64encode(path.encode()).decode()
+        set_cookie(response, RETURN_COOKIE, encoded, RETURN_MAX_AGE)
+
+
+def take_return_path(request: Request) -> str | None:
+    """The remembered path, checked again: the cookie is input like any other."""
+    encoded = request.cookies.get(RETURN_COOKIE, "")
+    if not encoded or len(encoded) > 2 * MAX_RETURN_LENGTH:
+        return None
+    try:
+        path = base64.urlsafe_b64decode(encoded.encode("ascii")).decode("ascii")
+    except ValueError, UnicodeError:
+        return None
+    return path if _valid_return_path(path) else None
+
+
+def _valid_return_path(path: str) -> bool:
+    # Visible ASCII only: no spaces, control characters or backslashes that
+    # a browser might read as part of another URL.
+    return (
+        path.startswith(RETURN_PREFIX)
+        and len(path) <= MAX_RETURN_LENGTH
+        and all("!" <= c <= "~" and c != "\\" for c in path)
+    )

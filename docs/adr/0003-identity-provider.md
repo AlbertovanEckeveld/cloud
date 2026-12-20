@@ -71,3 +71,24 @@ we met de OpenID-conformance-suite.
 - **Testen:** de OIDC-provider wordt getest met minimaal één onafhankelijke
   client en met de OpenID-conformance-suite. We claimen geen conformiteit
   zonder die tests.
+
+## Aanvulling (2026-12-20): Authlib in een async app, na de spike
+
+- **Synchroon binnen async.** De server-kant van Authlib is synchroon.
+  De service laadt vooraf wat Authlib nodig heeft (client, code, sessie),
+  Authlib rekent alleen met die gegevens, en de service schrijft het
+  resultaat daarna weg in dezelfde transactie (`oauth_server.py`,
+  `oidc_service.py`). Geen threads en geen tweede database-pool.
+- **Wat wij zelf afdwingen**, omdat Authlib het standaard niet doet:
+  - PKCE alleen met S256, voor elke client en al bij `/authorize`
+  - de URL van elk verzoek vanuit `CLOUD_PUBLIC_ORIGIN`, nooit vanuit de
+    Host-header; `AUTHLIB_INSECURE_TRANSPORT` wordt nooit gezet
+  - alleen hashes van codes en tokens in de database
+- **Types.** Authlib heeft geen type-informatie. Er is een mypy-override voor
+  `authlib.*`, en elke subklasse van een Authlib-klasse heeft één
+  `type: ignore[misc]`, alleen in `oauth_server.py`. Daarbuiten lekt geen
+  Authlib-type. joserfc (BSD-3, van dezelfde maker) wordt normaal gecontroleerd.
+- **Terug naar de app via een pagina, niet via een 302.** `form-action 'self'`
+  geldt ook voor redirects na een formulier (inloggen, toestemming). Een
+  pagina met `meta refresh` start een nieuwe navigatie, zodat de CSP streng
+  kan blijven.

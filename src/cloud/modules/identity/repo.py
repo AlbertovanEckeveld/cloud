@@ -1,15 +1,18 @@
 """Identity SQL only: no rules, no authorization (that is service.py)."""
 
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from ipaddress import IPv4Address, IPv6Address
 
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 
 from cloud.modules.identity.models import (
+    ClientType,
     Member,
     Membership,
+    NewAuthorizationCode,
+    OAuthClient,
     Organization,
     Passkey,
     PasskeyCredential,
@@ -598,3 +601,91 @@ async def delete_passkey(conn: Conn, user_id: uuid.UUID, passkey_id: uuid.UUID) 
     await conn.execute(
         "DELETE FROM passkeys WHERE id = %s AND user_id = %s", [passkey_id, user_id]
     )
+
+
+# --- OAuth clients and authorization codes ------------------------------------
+
+
+async def insert_oauth_client(
+    conn: Conn, client: OAuthClient, secret_hash: str | None = None
+) -> None:
+    await conn.execute(
+        "INSERT INTO oauth_clients (id, client_id, name, client_type, secret_hash,"
+        " redirect_uris, scopes, first_party, created_at, updated_at)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now(), now())",
+        [
+            client.id,
+            client.client_id,
+            client.name,
+            client.client_type.value,
+            secret_hash,
+            list(client.redirect_uris),
+            sorted(client.scopes),
+            client.first_party,
+        ],
+    )
+
+
+async def get_oauth_client(conn: Conn, client_id: str) -> OAuthClient | None:
+    cursor = await conn.execute(
+        "SELECT id, client_id, name, client_type, redirect_uris, scopes, first_party"
+        " FROM oauth_clients WHERE client_id = %s",
+        [client_id],
+    )
+    row = await cursor.fetchone()
+    if row is None:
+        return None
+    return OAuthClient(
+        id=row[0],
+        client_id=row[1],
+        name=row[2],
+        client_type=ClientType(row[3]),
+        redirect_uris=tuple(row[4]),
+        scopes=frozenset(row[5]),
+        first_party=row[6],
+    )
+
+
+async def insert_authorization_code(
+    conn: Conn, code: NewAuthorizationCode, code_hash: bytes, lifetime: timedelta
+) -> None:
+    await conn.execute(
+        "INSERT INTO authorization_codes (id, code_hash, client_id, user_id,"
+        " redirect_uri, scope, nonce, code_challenge, auth_time, expires_at,"
+        " created_at, updated_at)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, now() + %s, now(), now())",
+        [
+            uuid.uuid7(),
+            code_hash,
+            code.client_id,
+            code.user_id,
+            code.redirect_uri,
+            code.scope,
+            code.nonce,
+            code.code_challenge,
+            code.auth_time,
+            lifetime,
+        ],
+    )
+
+
+async def nonce_in_use(conn: Conn, client_id: uuid.UUID, nonce: str) -> bool:
+    """Whether a live code of this client already carries this nonce."""
+    cursor = await conn.execute(
+        "SELECT 1 FROM authorization_codes"
+        " WHERE client_id = %s AND nonce = %s AND expires_at > now()",
+        [client_id, nonce],
+    )
+    return await cursor.fetchone() is not None
+
+
+async def purge_authorization_codes(conn: Conn) -> None:
+    await conn.execute("DELETE FROM authorization_codes WHERE expires_at <= now()")
+
+
+async def session_started_at(conn: Conn, token_hash: bytes) -> datetime | None:
+    cursor = await conn.execute(
+        "SELECT created_at FROM sessions WHERE token_hash = %s", [token_hash]
+    )
+    row = await cursor.fetchone()
+    return None if row is None else row[0]

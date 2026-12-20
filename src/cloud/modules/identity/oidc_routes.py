@@ -1,13 +1,27 @@
-"""OpenID Connect endpoints. For now only the JWKS; the rest follows in G2."""
+"""OpenID Connect endpoints: HTTP only, the rules are in oidc_service.py."""
 
+from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
+from cloud.core.auth import SESSION_COOKIE, CurrentUser, current_user
+from cloud.core.db import Pool
+from cloud.modules.identity import oidc_service
+from cloud.modules.identity.oauth_server import OAuthReply, OAuthRequest
 from cloud.modules.identity.signing_keys import SigningKeys
+from cloud.modules.identity.web import checked_form, page, remember_return_path
 
 # Short: clients refetch on an unknown kid, and a rotation should show soon.
 JWKS_MAX_AGE = 300
+# The query of /authorize; longer is not a real request.
+MAX_QUERY_LENGTH = 4096
+SCOPE_TEXT = {
+    "openid": "Wie je bent (een vaste, anonieme code voor je account)",
+    "profile": "Je naam en gebruikersnaam",
+    "email": "Je e-mailadres",
+}
+DECISIONS = {"allow": True, "deny": False}
 
 
 async def jwks(request: Request) -> Response:
@@ -17,4 +31,80 @@ async def jwks(request: Request) -> Response:
     return response
 
 
-routes = [Route("/jwks.json", jwks, methods=["GET"])]
+async def authorize(request: Request) -> Response:
+    if len(request.url.query) > MAX_QUERY_LENGTH:
+        return _error_page(request, 400)
+    user = current_user(request)
+    if user is None:
+        response = RedirectResponse("/login", status_code=303)
+        remember_return_path(response, f"/authorize?{request.url.query}")
+        return response
+    return await _authorize(request, user, decision=None)
+
+
+async def authorize_decision(request: Request) -> Response:
+    if len(request.url.query) > MAX_QUERY_LENGTH:
+        return _error_page(request, 400)
+    user = current_user(request)
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    form = await checked_form(request)
+    decision = form.get("decision")
+    if not isinstance(decision, str) or decision not in DECISIONS:
+        return _error_page(request, 400)
+    return await _authorize(request, user, decision=DECISIONS[decision])
+
+
+async def _authorize(
+    request: Request, user: CurrentUser, *, decision: bool | None
+) -> Response:
+    origin: str = request.state.public_origin
+    oauth_request = OAuthRequest(
+        method=request.method,
+        # Our own origin, never the Host header (see oauth_server.py).
+        uri=f"{origin}/authorize?{request.url.query}",
+        headers=dict(request.headers),
+        query=list(request.query_params.multi_items()),
+        form=[],
+        from_query=True,
+    )
+    pool: Pool = request.state.db_pool
+    async with pool.connection() as conn:
+        result = await oidc_service.authorize(
+            conn,
+            oauth_request,
+            user_id=user.id,
+            session_token=request.cookies.get(SESSION_COOKIE, ""),
+            decision=decision,
+        )
+    if isinstance(result, oidc_service.ConsentNeeded):
+        context = {
+            "client_name": result.client_name,
+            "scopes": [SCOPE_TEXT[s] for s in result.scope if s in SCOPE_TEXT],
+            "query": request.url.query,
+        }
+        return page(request, "consent.html", context)
+    return _reply(request, result)
+
+
+def _reply(request: Request, reply: OAuthReply) -> Response:
+    if reply.location is None:
+        # Never redirected: the client or its redirect URI is not valid.
+        return _error_page(request, reply.status)
+    # A page instead of a 302: form-action 'self' also covers redirects
+    # after a form post (the login and consent forms), so a browser may
+    # block a redirect to the app. A meta refresh is a new navigation.
+    return page(request, "oauth_redirect.html", {"location": reply.location})
+
+
+def _error_page(request: Request, status_code: int) -> Response:
+    if not 400 <= status_code < 500:
+        raise HTTPException(status_code=500)
+    return page(request, "oauth_error.html", {}, status_code=status_code)
+
+
+routes = [
+    Route("/jwks.json", jwks, methods=["GET"]),
+    Route("/authorize", authorize, methods=["GET"]),
+    Route("/authorize", authorize_decision, methods=["POST"]),
+]
