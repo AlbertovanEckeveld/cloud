@@ -50,6 +50,20 @@ from cloud.modules.identity.signing_keys import ALGORITHM
 SCOPES_SUPPORTED = ("openid", "profile", "email")
 S256_LENGTH = 43
 MAX_NONCE_LENGTH = 255  # as the database allows
+CLAIMS_SUPPORTED = (
+    "sub",
+    "iss",
+    "aud",
+    "exp",
+    "iat",
+    "auth_time",
+    "nonce",
+    "at_hash",
+    "name",
+    "preferred_username",
+    "email",
+    "email_verified",
+)
 # Short: without refresh tokens (G3) the client asks again with prompt=none.
 ACCESS_TOKEN_LIFETIME = timedelta(minutes=10)
 # The client checks the ID token right away; it is not a session.
@@ -295,7 +309,7 @@ class _OpenID(OpenIDCode):  # type: ignore[misc]  # Authlib is untyped
         }
 
     def generate_user_info(self, user: User, scope: str) -> dict[str, object]:
-        return _claims(user, scope)
+        return user_claims(user, scope)
 
     def _signer(self) -> IdTokenSigner:
         if self.context.signer is None:
@@ -303,7 +317,7 @@ class _OpenID(OpenIDCode):  # type: ignore[misc]  # Authlib is untyped
         return self.context.signer
 
 
-def _claims(user: User, scope: str) -> dict[str, object]:
+def user_claims(user: User, scope: str) -> dict[str, object]:
     """Only what the scope names: minimal claims (docs/identity-provider.md)."""
     scopes = scope.split()
     claims: dict[str, object] = {"sub": str(user.id)}
@@ -314,6 +328,30 @@ def _claims(user: User, scope: str) -> dict[str, object]:
         claims["email"] = user.email
         claims["email_verified"] = False  # no mail server has ever checked it
     return claims
+
+
+def discovery_document(issuer: str) -> dict[str, object]:
+    """OpenID Provider Metadata: only what is implemented (identity-provider.md)."""
+    return {
+        "issuer": issuer,
+        "authorization_endpoint": f"{issuer}/authorize",
+        "token_endpoint": f"{issuer}/token",
+        "userinfo_endpoint": f"{issuer}/userinfo",
+        "jwks_uri": f"{issuer}/jwks.json",
+        "scopes_supported": list(SCOPES_SUPPORTED),
+        "response_types_supported": ["code"],
+        "response_modes_supported": ["query"],
+        "grant_types_supported": ["authorization_code"],
+        "subject_types_supported": ["public"],
+        "id_token_signing_alg_values_supported": [ALGORITHM],
+        "token_endpoint_auth_methods_supported": ["none"],
+        "code_challenge_methods_supported": ["S256"],
+        "claims_supported": list(CLAIMS_SUPPORTED),
+        # Not implemented; the spec's default for request_uri is true.
+        "request_parameter_supported": False,
+        "request_uri_parameter_supported": False,
+        "claims_parameter_supported": False,
+    }
 
 
 def _bearer_token(
