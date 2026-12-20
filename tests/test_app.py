@@ -48,6 +48,7 @@ def test_build_app_reads_the_environment(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setenv("CLOUD_DEBUG", "true")
     monkeypatch.setenv("DATABASE_URL", DB_URL.reveal())
     monkeypatch.setenv("CLOUD_MFA_KEY", random_mfa_key().reveal())
+    monkeypatch.setenv("CLOUD_PUBLIC_ORIGIN", "http://localhost:8000")
 
     assert build_app().debug is True
 

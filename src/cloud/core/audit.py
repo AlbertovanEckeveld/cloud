@@ -36,7 +36,8 @@ class AuditError(Exception):
 
 class Outcome(StrEnum):
     SUCCESS = "success"
-    FAILURE = "failure"
+    FAILURE = "failure"  # wrong password, code or passkey
+    DENIED = "denied"  # authenticated, but the rights do not allow it
 
 
 @dataclass(frozen=True, slots=True)

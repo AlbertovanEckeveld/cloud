@@ -9,6 +9,8 @@ from psycopg.rows import TupleRow
 
 from cloud.modules.identity.models import (
     Organization,
+    Passkey,
+    PasskeyCredential,
     Role,
     Status,
     TotpCredential,
@@ -41,8 +43,18 @@ async def get_user(conn: Conn, user_id: uuid.UUID) -> User | None:
         [user_id],
     )
     row = await cursor.fetchone()
-    if row is None:
-        return None
+    return None if row is None else _user_from_row(row)
+
+
+async def list_users(conn: Conn) -> list[User]:
+    cursor = await conn.execute(
+        "SELECT id, username, display_name, email, status, is_platform_admin"
+        " FROM users ORDER BY username"
+    )
+    return [_user_from_row(row) for row in await cursor.fetchall()]
+
+
+def _user_from_row(row: TupleRow) -> User:
     return User(
         id=row[0],
         username=row[1],
@@ -50,6 +62,12 @@ async def get_user(conn: Conn, user_id: uuid.UUID) -> User | None:
         email=row[3],
         status=Status(row[4]),
         is_platform_admin=row[5],
+    )
+
+
+async def set_user_status(conn: Conn, user_id: uuid.UUID, status: Status) -> None:
+    await conn.execute(
+        "UPDATE users SET status = %s WHERE id = %s", [status.value, user_id]
     )
 
 
@@ -225,7 +243,7 @@ async def revoke_user_sessions(
 
 
 async def insert_login_failure(
-    conn: Conn, username_digest: bytes, ip: IPv4Address | IPv6Address | None
+    conn: Conn, username_digest: bytes | None, ip: IPv4Address | IPv6Address | None
 ) -> None:
     await conn.execute(
         "INSERT INTO login_failures (id, username_digest, ip, created_at, updated_at)"
@@ -398,5 +416,141 @@ async def delete_mfa(conn: Conn, user_id: uuid.UUID) -> None:
         "DELETE FROM totp_credentials WHERE user_id = %s",
         "DELETE FROM recovery_codes WHERE user_id = %s",
         "DELETE FROM login_challenges WHERE user_id = %s",
+        "DELETE FROM passkeys WHERE user_id = %s",
+        "DELETE FROM passkey_registration_challenges WHERE user_id = %s",
     ):
         await conn.execute(statement, [user_id])
+
+
+async def list_passkeys(conn: Conn, user_id: uuid.UUID) -> list[Passkey]:
+    cursor = await conn.execute(
+        "SELECT id, name, created_at, last_used_at FROM passkeys"
+        " WHERE user_id = %s ORDER BY created_at",
+        [user_id],
+    )
+    return [
+        Passkey(id=row[0], name=row[1], created_at=row[2], last_used_at=row[3])
+        for row in await cursor.fetchall()
+    ]
+
+
+async def list_passkey_credential_ids(conn: Conn, user_id: uuid.UUID) -> list[bytes]:
+    cursor = await conn.execute(
+        "SELECT credential_id FROM passkeys WHERE user_id = %s ORDER BY created_at",
+        [user_id],
+    )
+    return [row[0] for row in await cursor.fetchall()]
+
+
+async def insert_passkey(
+    conn: Conn,
+    user_id: uuid.UUID,
+    name: str,
+    credential_id: bytes,
+    public_key: bytes,
+    sign_count: int,
+) -> None:
+    await conn.execute(
+        "INSERT INTO passkeys (id, user_id, credential_id, public_key, sign_count,"
+        " name, created_at, updated_at) VALUES (%s, %s, %s, %s, %s, %s, now(), now())",
+        [uuid.uuid7(), user_id, credential_id, public_key, sign_count, name],
+    )
+
+
+async def set_registration_challenge(
+    conn: Conn, user_id: uuid.UUID, challenge: bytes, lifetime: timedelta
+) -> None:
+    await conn.execute(
+        "INSERT INTO passkey_registration_challenges (id, user_id, challenge,"
+        " expires_at, created_at, updated_at)"
+        " VALUES (%s, %s, %s, now() + %s, now(), now())"
+        " ON CONFLICT (user_id) DO UPDATE SET challenge = EXCLUDED.challenge,"
+        " expires_at = EXCLUDED.expires_at",
+        [uuid.uuid7(), user_id, challenge, lifetime],
+    )
+
+
+async def take_registration_challenge(conn: Conn, user_id: uuid.UUID) -> bytes | None:
+    """Remove the user's challenge; return it only if it has not expired."""
+    cursor = await conn.execute(
+        "DELETE FROM passkey_registration_challenges WHERE user_id = %s"
+        " RETURNING challenge, expires_at > now()",
+        [user_id],
+    )
+    row = await cursor.fetchone()
+    return row[0] if row is not None and row[1] else None
+
+
+async def insert_passkey_login_challenge(
+    conn: Conn, token_hash: bytes, challenge: bytes, lifetime: timedelta
+) -> None:
+    await conn.execute(
+        "INSERT INTO passkey_login_challenges (id, token_hash, challenge,"
+        " expires_at, created_at, updated_at)"
+        " VALUES (%s, %s, %s, now() + %s, now(), now())",
+        [uuid.uuid7(), token_hash, challenge, lifetime],
+    )
+
+
+async def take_passkey_login_challenge(conn: Conn, token_hash: bytes) -> bytes | None:
+    """Remove the challenge; return it only if it has not expired."""
+    cursor = await conn.execute(
+        "DELETE FROM passkey_login_challenges WHERE token_hash = %s"
+        " RETURNING challenge, expires_at > now()",
+        [token_hash],
+    )
+    row = await cursor.fetchone()
+    return row[0] if row is not None and row[1] else None
+
+
+async def purge_passkey_login_challenges(conn: Conn) -> None:
+    await conn.execute("DELETE FROM passkey_login_challenges WHERE expires_at <= now()")
+
+
+async def find_passkey(conn: Conn, credential_id: bytes) -> PasskeyCredential | None:
+    cursor = await conn.execute(
+        "SELECT id, user_id, public_key, sign_count FROM passkeys"
+        " WHERE credential_id = %s",
+        [credential_id],
+    )
+    row = await cursor.fetchone()
+    if row is None:
+        return None
+    return PasskeyCredential(
+        id=row[0], user_id=row[1], public_key=row[2], sign_count=row[3]
+    )
+
+
+async def record_passkey_use(
+    conn: Conn, passkey_id: uuid.UUID, sign_count: int
+) -> None:
+    await conn.execute(
+        "UPDATE passkeys SET sign_count = %s, last_used_at = now() WHERE id = %s",
+        [sign_count, passkey_id],
+    )
+
+
+async def has_passkey(conn: Conn, user_id: uuid.UUID) -> bool:
+    cursor = await conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM passkeys WHERE user_id = %s)", [user_id]
+    )
+    row = await cursor.fetchone()
+    return bool(row and row[0])
+
+
+async def passkey_belongs_to(
+    conn: Conn, user_id: uuid.UUID, passkey_id: uuid.UUID
+) -> bool:
+    cursor = await conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM passkeys WHERE id = %s AND user_id = %s)",
+        [passkey_id, user_id],
+    )
+    row = await cursor.fetchone()
+    return bool(row and row[0])
+
+
+async def delete_passkey(conn: Conn, user_id: uuid.UUID, passkey_id: uuid.UUID) -> None:
+    # user_id in the WHERE clause too: defense in depth next to the check.
+    await conn.execute(
+        "DELETE FROM passkeys WHERE id = %s AND user_id = %s", [passkey_id, user_id]
+    )

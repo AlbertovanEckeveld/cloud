@@ -11,6 +11,7 @@ import math
 import re
 import secrets
 import time
+import unicodedata
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -24,8 +25,14 @@ from psycopg.rows import TupleRow
 
 from cloud.core.audit import AuditEvent, Outcome, record
 from cloud.core.config import Secret
-from cloud.modules.identity import passwords, recovery, repo, totp
-from cloud.modules.identity.models import Organization, Role, Status, User
+from cloud.modules.identity import passkeys, passwords, recovery, repo, totp
+from cloud.modules.identity.models import Organization, Passkey, Role, Status, User
+from cloud.modules.identity.permissions import (
+    OrganizationPermission,
+    PlatformPermission,
+    platform_allows,
+    role_allows,
+)
 
 type Conn = AsyncConnection[TupleRow]
 
@@ -46,6 +53,7 @@ MAX_USER_AGENT_LENGTH = 200
 # Time to type the code from the app; after that, start again with the
 # password.
 CHALLENGE_LIFETIME = timedelta(minutes=5)
+MAX_PASSKEY_NAME = 50
 
 # Login throttling. Within the window, this many failures are free; after
 # that each further attempt must wait twice as long as the one before
@@ -64,6 +72,7 @@ UNIQUE_FIELDS = {
     "users_email_key": "email",
     "organizations_slug_key": "slug",
     "organization_memberships_organization_id_user_id_key": "member",
+    "passkeys_credential_id_key": "passkey",
 }
 
 
@@ -77,6 +86,11 @@ class NotAllowedError(IdentityError):
 
 class InvalidInputError(IdentityError):
     pass
+
+
+class UnknownUserError(InvalidInputError):
+    def __init__(self) -> None:
+        super().__init__("user does not exist")
 
 
 class ConflictError(IdentityError):
@@ -110,7 +124,7 @@ async def create_user(
     email: str | None = None,
     is_platform_admin: bool = False,
 ) -> User:
-    await _require_platform_admin(conn, actor_id)
+    await _authorize_platform(conn, actor_id, PlatformPermission.USERS_MANAGE)
     user = User(
         id=uuid.uuid7(),
         username=_normalize_username(username),
@@ -129,7 +143,7 @@ async def create_organization(
     conn: Conn, actor_id: uuid.UUID, *, slug: str, name: str, owner_id: uuid.UUID
 ) -> Organization:
     """Created with an owner, so an organization never exists without one."""
-    await _require_platform_admin(conn, actor_id)
+    await _authorize_platform(conn, actor_id, PlatformPermission.ORGANIZATIONS_CREATE)
     if not SLUG.fullmatch(slug):
         raise InvalidInputError(
             "slug must be 2-40 lowercase letters, digits or hyphens"
@@ -146,6 +160,132 @@ async def create_organization(
         conn, "identity.organization_created", actor_id, "organization", organization.id
     )
     return organization
+
+
+# --- managing accounts (platform admins) ------------------------------------
+#
+# The sensitive actions ask the admin's own password again, so a stolen
+# admin session alone cannot lock family members out or take their accounts
+# over. A wrong password returns False rather than raising, so the failure
+# is committed and counts for throttling, like every other password check.
+
+
+async def list_users(conn: Conn, actor_id: uuid.UUID) -> list[User]:
+    await _authorize_platform(conn, actor_id, PlatformPermission.USERS_MANAGE)
+    return await repo.list_users(conn)
+
+
+async def user_for_admin(conn: Conn, actor_id: uuid.UUID, user_id: uuid.UUID) -> User:
+    await _authorize_platform(conn, actor_id, PlatformPermission.USERS_MANAGE)
+    user = await repo.get_user(conn, user_id)
+    if user is None:
+        raise UnknownUserError
+    return user
+
+
+async def set_user_status(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    user_id: uuid.UUID,
+    status: Status,
+    admin_password: str,
+    *,
+    ip: IPv4Address | IPv6Address | None,
+) -> bool:
+    """Disable or enable an account; disabling ends all of its sessions."""
+    if not await _confirm_admin(conn, actor_id, user_id, admin_password, ip):
+        return False
+    await repo.set_user_status(conn, user_id, status)
+    if status is Status.DISABLED:
+        await repo.revoke_user_sessions(conn, user_id)
+    action = (
+        "identity.user_disabled"
+        if status is Status.DISABLED
+        else "identity.user_enabled"
+    )
+    await _audit(conn, action, actor_id, "user", user_id, ip=ip)
+    return True
+
+
+async def admin_set_password(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    user_id: uuid.UUID,
+    password: str,
+    admin_password: str,
+    *,
+    ip: IPv4Address | IPv6Address | None,
+) -> bool:
+    if not await _confirm_admin(conn, actor_id, user_id, admin_password, ip):
+        return False
+    await set_password(conn, actor_id, user_id, password)
+    return True
+
+
+async def admin_reset_mfa(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    user_id: uuid.UUID,
+    admin_password: str,
+    *,
+    ip: IPv4Address | IPv6Address | None,
+) -> bool:
+    if not await _confirm_admin(conn, actor_id, user_id, admin_password, ip):
+        return False
+    await reset_mfa(conn, actor_id, user_id)
+    return True
+
+
+async def record_denied(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    attempted: str,
+    target_id: uuid.UUID | None,
+    *,
+    ip: IPv4Address | IPv6Address | None,
+) -> None:
+    """Audit an admin action the actor's rights did not allow.
+
+    Use a connection of its own: the refused action itself is rolled back,
+    and an event recorded with it would be rolled back too.
+    """
+    await record(
+        conn,
+        AuditEvent(
+            action="identity.admin_denied",
+            outcome=Outcome.DENIED,
+            actor_id=actor_id,
+            target_type=None if target_id is None else "user",
+            target_id=None if target_id is None else str(target_id),
+            ip=ip,
+            details={"attempted": attempted},
+        ),
+    )
+
+
+async def _confirm_admin(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    user_id: uuid.UUID,
+    admin_password: str,
+    ip: IPv4Address | IPv6Address | None,
+) -> bool:
+    """Whether the actor may manage `user_id` and just typed their password.
+
+    Never on oneself: disabling or resetting one's own account could lock
+    the platform out, and a stolen session could strip the admin's factor.
+    """
+    actor = await _authorize_platform(conn, actor_id, PlatformPermission.USERS_MANAGE)
+    if actor.id == user_id:
+        raise NotAllowedError("not allowed")
+    if await repo.get_user(conn, user_id) is None:
+        raise UnknownUserError
+    digest = _username_digest(actor.username)
+    await _check_throttle(conn, digest, ip)
+    if not await _password_matches(conn, actor.id, admin_password):
+        await _record_failure(conn, digest, ip)
+        return False
+    return True
 
 
 # --- passwords ----------------------------------------------------------------
@@ -182,7 +322,7 @@ async def set_password(
     conn: Conn, actor_id: uuid.UUID, user_id: uuid.UUID, password: str
 ) -> None:
     """A platform admin sets (resets) someone's password."""
-    await _require_platform_admin(conn, actor_id)
+    await _authorize_platform(conn, actor_id, PlatformPermission.USERS_MANAGE)
     user = await repo.get_user(conn, user_id)
     if user is None:
         raise InvalidInputError("user does not exist")
@@ -388,8 +528,13 @@ async def _start_session(
     return LoginResult(user=user, token=token)
 
 
+async def _password_matches(conn: Conn, user_id: uuid.UUID, password: str) -> bool:
+    stored = await repo.get_password_hash(conn, user_id)
+    return stored is not None and await passwords.verify_password(stored, password)
+
+
 async def _record_failure(
-    conn: Conn, digest: bytes, ip: IPv4Address | IPv6Address | None
+    conn: Conn, digest: bytes | None, ip: IPv4Address | IPv6Address | None
 ) -> None:
     await repo.purge_login_failures(conn, THROTTLE_WINDOW)
     await repo.insert_login_failure(conn, digest, ip)
@@ -419,16 +564,19 @@ async def logout(conn: Conn, token: str) -> None:
 
 
 async def _check_throttle(
-    conn: Conn, digest: bytes, ip: IPv4Address | IPv6Address | None
+    conn: Conn, digest: bytes | None, ip: IPv4Address | IPv6Address | None
 ) -> None:
     # Known and unknown usernames are counted alike, so the throttle reveals
     # nothing about which accounts exist. Concurrent attempts may each see
     # the count before the others add to it; the connection pool (a handful
     # of connections) bounds that overshoot.
-    wait = _remaining_wait(
-        await repo.recent_failures_for_username(conn, digest, THROTTLE_WINDOW),
-        FREE_FAILURES_PER_USERNAME,
-    )
+    # No digest: a passkey login, where nobody typed a username.
+    wait = timedelta(0)
+    if digest is not None:
+        wait = _remaining_wait(
+            await repo.recent_failures_for_username(conn, digest, THROTTLE_WINDOW),
+            FREE_FAILURES_PER_USERNAME,
+        )
     if ip is not None:
         by_ip = await repo.recent_failures_for_ip(conn, ip, THROTTLE_WINDOW)
         wait = max(wait, _remaining_wait(by_ip, FREE_FAILURES_PER_IP))
@@ -537,8 +685,7 @@ async def regenerate_recovery_codes(
         raise InvalidInputError("turn on two-step verification first")
     digest = _username_digest(user.username)
     await _check_throttle(conn, digest, ip)
-    stored = await repo.get_password_hash(conn, user_id)
-    if stored is None or not await passwords.verify_password(stored, password):
+    if not await _password_matches(conn, user_id, password):
         await _record_failure(conn, digest, ip)
         return None
     return await _issue_recovery_codes(conn, user_id)
@@ -567,10 +714,7 @@ async def disable_totp(
         raise InvalidInputError("two-step verification is not turned on")
     digest = _username_digest(user.username)
     await _check_throttle(conn, digest, ip)
-    stored = await repo.get_password_hash(conn, user_id)
-    password_ok = stored is not None and await passwords.verify_password(
-        stored, password
-    )
+    password_ok = await _password_matches(conn, user_id, password)
     # The code is only checked (and used up) once the password is right.
     method = (
         await _second_factor(conn, key, user_id, found.secret_ciphertext, code)
@@ -586,14 +730,15 @@ async def disable_totp(
 
 
 async def reset_mfa(conn: Conn, actor_id: uuid.UUID | None, user_id: uuid.UUID) -> None:
-    """Remove someone's second factors and log them out everywhere.
+    """Remove someone's second factors (TOTP, recovery codes, passkeys) and
+    log them out everywhere.
 
     For a lost phone without recovery codes. `actor_id` must be a platform
     admin other than the user; None means the server's operator (the
     reset-mfa command), who already has full access to the database.
     """
     if actor_id is not None:
-        await _require_platform_admin(conn, actor_id)
+        await _authorize_platform(conn, actor_id, PlatformPermission.USERS_MANAGE)
         if actor_id == user_id:
             # Otherwise a stolen admin session could strip the admin's own
             # factor; an admin's own reset goes through the operator.
@@ -640,6 +785,251 @@ async def has_totp(conn: Conn, user_id: uuid.UUID) -> bool:
     return found is not None and found.confirmed
 
 
+# --- passkeys (only for the user themselves) --------------------------------
+
+
+async def begin_passkey(
+    conn: Conn,
+    rp: passkeys.RelyingParty,
+    user_id: uuid.UUID,
+    password: str,
+    *,
+    ip: IPv4Address | IPv6Address | None,
+) -> str | None:
+    """Options (JSON) for adding a passkey; None if the password is wrong.
+
+    The password is asked again, so a stolen session alone cannot add a
+    passkey of its own. None rather than an error, so the failure is
+    committed and counts for throttling.
+    """
+    user = await repo.get_user(conn, user_id)
+    if user is None:
+        raise NotAllowedError("not allowed")
+    digest = _username_digest(user.username)
+    await _check_throttle(conn, digest, ip)
+    if not await _password_matches(conn, user_id, password):
+        await _record_failure(conn, digest, ip)
+        return None
+    challenge = passkeys.new_challenge()
+    await repo.set_registration_challenge(conn, user_id, challenge, CHALLENGE_LIFETIME)
+    return passkeys.registration_options(
+        rp,
+        user_id=user.id,
+        username=user.username,
+        display_name=user.display_name,
+        challenge=challenge,
+        exclude=await repo.list_passkey_credential_ids(conn, user_id),
+    )
+
+
+async def finish_passkey(
+    conn: Conn,
+    rp: passkeys.RelyingParty,
+    user_id: uuid.UUID,
+    name: str,
+    response: str,
+) -> None:
+    """Store the passkey the device made for the options of begin_passkey.
+
+    The challenge is used up here; after a failed attempt the caller's
+    rollback restores it, so a retry needs no new password.
+    """
+    clean_name = _check_passkey_name(name)
+    challenge = await repo.take_registration_challenge(conn, user_id)
+    if challenge is None:
+        raise InvalidInputError("start adding the passkey again")
+    try:
+        verified = passkeys.verify_registration(rp, response, challenge)
+    except passkeys.InvalidPasskeyError:
+        raise InvalidInputError("the passkey could not be verified") from None
+    async with _conflicts_as_errors(conn):
+        await repo.insert_passkey(
+            conn,
+            user_id,
+            clean_name,
+            verified.credential_id,
+            verified.public_key,
+            verified.sign_count,
+        )
+    await _audit(conn, "identity.passkey_added", user_id, "user", user_id)
+
+
+@dataclass(frozen=True, slots=True)
+class PasskeyLoginStart:
+    token: str  # for the __Host-passkey cookie only: never log it
+    options: str  # JSON for navigator.credentials.get()
+
+
+async def begin_passkey_login(
+    conn: Conn, rp: passkeys.RelyingParty
+) -> PasskeyLoginStart:
+    """A challenge for a passkey login, bound to the browser by `token`."""
+    await repo.purge_passkey_login_challenges(conn)
+    token = secrets.token_urlsafe(32)
+    challenge = passkeys.new_challenge()
+    await repo.insert_passkey_login_challenge(
+        conn, _hash_token(token), challenge, CHALLENGE_LIFETIME
+    )
+    return PasskeyLoginStart(
+        token=token, options=passkeys.authentication_options(rp, challenge)
+    )
+
+
+async def complete_passkey_login(
+    conn: Conn,
+    rp: passkeys.RelyingParty,
+    token: str,
+    response: str,
+    *,
+    ip: IPv4Address | IPv6Address | None,
+    user_agent: str,
+    previous_token: str | None = None,
+) -> LoginResult | None:
+    """A session if the passkey's answer verifies; None if it does not.
+
+    A verified passkey is two factors (the device, and the fingerprint or
+    PIN it checked), so no TOTP code follows. The challenge is used up
+    either way. Raises ChallengeExpiredError for an unknown, used or
+    expired challenge, and TooManyAttemptsError like login().
+    """
+    if not token or len(token) > MAX_TOKEN_LENGTH:
+        raise ChallengeExpiredError
+    challenge = await repo.take_passkey_login_challenge(conn, _hash_token(token))
+    if challenge is None:
+        raise ChallengeExpiredError
+    await _check_throttle(conn, None, ip)
+    user = await _verified_passkey_user(conn, rp, response, challenge, ip)
+    if user is None:
+        return None
+    if previous_token is not None:
+        await repo.revoke_session(conn, _hash_token(previous_token))
+    await repo.delete_login_failures(conn, _username_digest(user.username))
+    return await _start_session(conn, user, ip, user_agent, {"mfa": "passkey"})
+
+
+async def _verified_passkey_user(
+    conn: Conn,
+    rp: passkeys.RelyingParty,
+    response: str,
+    challenge: bytes,
+    ip: IPv4Address | IPv6Address | None,
+) -> User | None:
+    try:
+        credential_id, user_handle = passkeys.claimed_identity(response)
+    except passkeys.InvalidPasskeyError:
+        await _passkey_failed(conn, None, ip)
+        return None
+    stored = await repo.find_passkey(conn, credential_id)
+    user = None if stored is None else await repo.get_user(conn, stored.user_id)
+    if (
+        stored is None
+        or user is None
+        or user.status is not Status.ACTIVE
+        # The passkey must belong to the user it claims to log in.
+        or user_handle != user.id.bytes
+    ):
+        await _passkey_failed(conn, user, ip)
+        return None
+    try:
+        new_count = passkeys.verify_authentication(
+            rp, response, challenge, stored.public_key
+        )
+    except passkeys.InvalidPasskeyError:
+        await _passkey_failed(conn, user, ip)
+        return None
+    # A counter that does not go up, while it is in use, means a copy of the
+    # key exists somewhere. Synced passkeys always report 0: that is fine.
+    if (new_count > 0 or stored.sign_count > 0) and new_count <= stored.sign_count:
+        await record(
+            conn,
+            AuditEvent(
+                action="identity.passkey_clone_suspected",
+                outcome=Outcome.FAILURE,
+                target_type="user",
+                target_id=str(user.id),
+                ip=ip,
+            ),
+        )
+        await _passkey_failed(conn, user, ip)
+        return None
+    await repo.record_passkey_use(conn, stored.id, new_count)
+    return user
+
+
+async def _passkey_failed(
+    conn: Conn, user: User | None, ip: IPv4Address | IPv6Address | None
+) -> None:
+    digest = None if user is None else _username_digest(user.username)
+    await _record_failure(conn, digest, ip)
+    await record(
+        conn,
+        AuditEvent(
+            action="identity.login_failed",
+            outcome=Outcome.FAILURE,
+            target_type=None if user is None else "user",
+            target_id=None if user is None else str(user.id),
+            ip=ip,
+            details={"method": "passkey"},
+        ),
+    )
+
+
+async def remove_passkey(
+    conn: Conn,
+    user_id: uuid.UUID,
+    passkey_id: uuid.UUID,
+    password: str,
+    *,
+    ip: IPv4Address | IPv6Address | None,
+) -> bool:
+    """Remove one of the user's own passkeys; False if the password is wrong.
+
+    The password is asked again, so a stolen session alone cannot remove
+    passkeys. False rather than an error, so the failure is committed.
+    """
+    user = await repo.get_user(conn, user_id)
+    if user is None:
+        raise NotAllowedError("not allowed")
+    digest = _username_digest(user.username)
+    await _check_throttle(conn, digest, ip)
+    if not await repo.passkey_belongs_to(conn, user_id, passkey_id):
+        # The same answer for someone else's passkey and for none at all.
+        raise InvalidInputError("passkey does not exist")
+    if not await _password_matches(conn, user_id, password):
+        await _record_failure(conn, digest, ip)
+        return False
+    await repo.delete_passkey(conn, user_id, passkey_id)
+    await _audit(
+        conn,
+        "identity.passkey_removed",
+        user_id,
+        "user",
+        user_id,
+        {"passkey": str(passkey_id)},
+    )
+    return True
+
+
+async def has_mfa(conn: Conn, user_id: uuid.UUID) -> bool:
+    """Whether the user has any second factor: TOTP or a passkey."""
+    return await has_totp(conn, user_id) or await repo.has_passkey(conn, user_id)
+
+
+async def list_passkeys(conn: Conn, user_id: uuid.UUID) -> list[Passkey]:
+    return await repo.list_passkeys(conn, user_id)
+
+
+def _check_passkey_name(name: str) -> str:
+    clean = name.strip()
+    if not 1 <= len(clean) <= MAX_PASSKEY_NAME or any(
+        unicodedata.category(c).startswith("C") for c in clean
+    ):
+        raise InvalidInputError(
+            f"name the passkey with 1-{MAX_PASSKEY_NAME} characters"
+        )
+    return clean
+
+
 # --- memberships (organization owners and admins) -------------------------
 
 
@@ -651,10 +1041,13 @@ async def add_member(
     role: Role,
 ) -> None:
     actor_role = await _lock_and_get_actor_role(conn, actor_id, organization_id)
-    if actor_role is Role.MEMBER:
-        raise NotAllowedError("not allowed")
-    if role is Role.OWNER and actor_role is not Role.OWNER:
-        raise NotAllowedError("only an owner can add an owner")
+    _authorize(actor_role, OrganizationPermission.MEMBERS_MANAGE)
+    if role is Role.OWNER:
+        _authorize(
+            actor_role,
+            OrganizationPermission.OWNERS_MANAGE,
+            "only an owner can add an owner",
+        )
     if await repo.get_user(conn, user_id) is None:
         raise InvalidInputError("user does not exist")
     async with _conflicts_as_errors(conn):
@@ -673,10 +1066,13 @@ async def change_role(
 ) -> None:
     actor_role = await _lock_and_get_actor_role(conn, actor_id, organization_id)
     current = await _require_member(conn, organization_id, user_id)
-    if actor_role is Role.MEMBER:
-        raise NotAllowedError("not allowed")
-    if Role.OWNER in (current, role) and actor_role is not Role.OWNER:
-        raise NotAllowedError("only an owner can change an owner")
+    _authorize(actor_role, OrganizationPermission.MEMBERS_MANAGE)
+    if Role.OWNER in (current, role):
+        _authorize(
+            actor_role,
+            OrganizationPermission.OWNERS_MANAGE,
+            "only an owner can change an owner",
+        )
     if current is Role.OWNER and role is not Role.OWNER:
         await _refuse_last_owner(conn, organization_id)
     await repo.update_role(conn, organization_id, user_id, role)
@@ -697,10 +1093,13 @@ async def remove_member(
     actor_role = await _lock_and_get_actor_role(conn, actor_id, organization_id)
     current = await _require_member(conn, organization_id, user_id)
     if actor_id != user_id:
-        if actor_role is Role.MEMBER:
-            raise NotAllowedError("not allowed")
-        if current is Role.OWNER and actor_role is not Role.OWNER:
-            raise NotAllowedError("only an owner can remove an owner")
+        _authorize(actor_role, OrganizationPermission.MEMBERS_MANAGE)
+        if current is Role.OWNER:
+            _authorize(
+                actor_role,
+                OrganizationPermission.OWNERS_MANAGE,
+                "only an owner can remove an owner",
+            )
     if current is Role.OWNER:
         await _refuse_last_owner(conn, organization_id)
     await repo.delete_membership(conn, organization_id, user_id)
@@ -717,14 +1116,31 @@ async def remove_member(
 # --- helpers ----------------------------------------------------------------
 
 
-async def _require_platform_admin(conn: Conn, actor_id: uuid.UUID) -> None:
+async def _authorize_platform(
+    conn: Conn, actor_id: uuid.UUID, permission: PlatformPermission
+) -> User:
+    """The actor, who must be active and hold `permission` on the platform.
+
+    Read from the database on every call, never from what the caller says:
+    a role taken away counts immediately.
+    """
     actor = await repo.get_user(conn, actor_id)
     if (
         actor is None
         or actor.status is not Status.ACTIVE
-        or not actor.is_platform_admin
+        or not platform_allows(
+            is_platform_admin=actor.is_platform_admin, permission=permission
+        )
     ):
         raise NotAllowedError("not allowed")
+    return actor
+
+
+def _authorize(
+    role: Role | None, permission: OrganizationPermission, message: str = "not allowed"
+) -> None:
+    if not role_allows(role, permission):
+        raise NotAllowedError(message)
 
 
 async def _lock_and_get_actor_role(

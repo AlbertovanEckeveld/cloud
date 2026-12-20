@@ -16,7 +16,12 @@ DB_URL = "postgresql://user:pw-not-real@db.invalid:5432/app"
 # Random per run: no key, not even a test one, is written in the code.
 MFA_KEY = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
 # These have no safe default, so every valid config needs them.
-REQUIRED = {"DATABASE_URL": DB_URL, "CLOUD_MFA_KEY": MFA_KEY}
+ORIGIN = "https://cloud.example.org"
+REQUIRED = {
+    "DATABASE_URL": DB_URL,
+    "CLOUD_MFA_KEY": MFA_KEY,
+    "CLOUD_PUBLIC_ORIGIN": ORIGIN,
+}
 
 
 def test_defaults_are_production_without_debug() -> None:
@@ -25,6 +30,7 @@ def test_defaults_are_production_without_debug() -> None:
         debug=False,
         database_url=Secret(DB_URL),
         mfa_key=Secret(MFA_KEY),
+        public_origin=ORIGIN,
     )
 
 
@@ -101,7 +107,9 @@ def test_rejects_an_mfa_key_that_is_not_32_bytes(value: str) -> None:
         load_config(REQUIRED | {"CLOUD_MFA_KEY": value})
 
 
-@pytest.mark.parametrize("name", ["CLOUD_ENV", "DATABASE_URL", "CLOUD_MFA_KEY"])
+@pytest.mark.parametrize(
+    "name", ["CLOUD_ENV", "DATABASE_URL", "CLOUD_MFA_KEY", "CLOUD_PUBLIC_ORIGIN"]
+)
 def test_error_message_does_not_echo_the_value(name: str) -> None:
     # A misplaced secret could end up in a variable; errors must not leak it.
     leaked = "s3cr3t-value-should-not-appear"
@@ -135,3 +143,43 @@ def test_config_is_immutable() -> None:
 
     with pytest.raises(AttributeError):
         config.debug = True  # type: ignore[misc]  # mutation is exactly what we test
+
+
+def test_requires_public_origin() -> None:
+    without = {k: v for k, v in REQUIRED.items() if k != "CLOUD_PUBLIC_ORIGIN"}
+
+    with pytest.raises(ConfigError, match="CLOUD_PUBLIC_ORIGIN"):
+        load_config(without)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("https://cloud.example.org", "https://cloud.example.org"),
+        ("https://cloud.example.org/", "https://cloud.example.org"),
+        ("https://cloud.example.org:8443", "https://cloud.example.org:8443"),
+        ("http://localhost:8000", "http://localhost:8000"),
+    ],
+)
+def test_public_origin_is_normalized(value: str, expected: str) -> None:
+    config = load_config(REQUIRED | {"CLOUD_PUBLIC_ORIGIN": value})
+
+    assert config.public_origin == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "cloud.example.org",
+        "http://cloud.example.org",  # only localhost may be plain http
+        "http://127.0.0.1:8000",  # passkeys need a name, not an IP address
+        "https://cloud.example.org/app",
+        "https://cloud.example.org?x=1",
+        "https://user@cloud.example.org",
+        "ftp://cloud.example.org",
+    ],
+)
+def test_rejects_an_unsafe_public_origin(value: str) -> None:
+    with pytest.raises(ConfigError, match="CLOUD_PUBLIC_ORIGIN"):
+        load_config(REQUIRED | {"CLOUD_PUBLIC_ORIGIN": value})

@@ -33,6 +33,7 @@ class AppState(TypedDict):
 
     db_pool: Pool
     mfa_key: Secret
+    public_origin: str
 
 
 async def healthz(request: Request) -> PlainTextResponse:
@@ -48,7 +49,7 @@ async def resolve_user(pool: Pool, token: str) -> CurrentUser | None:
         # MFA is required for platform admins (docs/adr/0003): until it is
         # set up, their session only opens the setup pages.
         needs_mfa_setup = user is not None and (
-            user.is_platform_admin and not await identity.has_totp(conn, user.id)
+            user.is_platform_admin and not await identity.has_mfa(conn, user.id)
         )
     if user is None:
         return None
@@ -68,7 +69,11 @@ def create_app(config: Config) -> Starlette:
         try:
             await open_pool(pool)
             await passwords.prewarm()
-            yield {"db_pool": pool, "mfa_key": config.mfa_key}
+            yield {
+                "db_pool": pool,
+                "mfa_key": config.mfa_key,
+                "public_origin": config.public_origin,
+            }
         finally:
             await pool.close()
 

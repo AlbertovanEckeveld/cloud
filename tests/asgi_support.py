@@ -1,5 +1,6 @@
 """Calls an ASGI app directly, so tests need no HTTP client dependency."""
 
+import asyncio
 from dataclasses import dataclass
 
 from starlette.types import ASGIApp, Message, Scope
@@ -41,12 +42,26 @@ async def call(
         "state": dict(state or {}),
     }
     sent: list[Message] = []
+    finished = asyncio.Event()
+    body_given = False
 
     async def receive() -> Message:
-        return {"type": "http.request", "body": body, "more_body": False}
+        # Like a real server: the body once, then "disconnect" when the
+        # response is done. Answering "http.request" forever would make
+        # apps that listen for a disconnect (FileResponse) loop endlessly.
+        nonlocal body_given
+        if not body_given:
+            body_given = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        await finished.wait()
+        return {"type": "http.disconnect"}
 
     async def send(message: Message) -> None:
         sent.append(message)
+        if message["type"] == "http.response.body" and not message.get(
+            "more_body", False
+        ):
+            finished.set()
 
     await app(scope, receive, send)
     start = next(m for m in sent if m["type"] == "http.response.start")
