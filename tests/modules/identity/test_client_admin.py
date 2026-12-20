@@ -23,6 +23,7 @@ PASSWORD = "correct horse battery staple"
 IP = ipaddress.ip_address("192.0.2.61")
 GOOD = "https://app.example/callback"
 ALL_SCOPES = frozenset({"openid", "profile", "email", "offline_access"})
+OPEN = {"organization": None, "minimum_role": None}  # the access rule, audited
 
 
 async def with_password(conn: Conn, name: str, *, admin: bool = False) -> User:
@@ -62,6 +63,8 @@ async def create(
         redirect_uris=[GOOD] if redirect_uris is None else redirect_uris,
         scopes=["openid", "profile"],
         first_party=first_party,
+        organization_id=None,
+        minimum_role=None,
         admin_password=password,
         ip=IP,
     )
@@ -86,6 +89,8 @@ async def update(
         redirect_uris=[GOOD] if redirect_uris is None else redirect_uris,
         scopes=sorted(ALL_SCOPES) if scopes is None else scopes,
         first_party=first_party,
+        organization_id=None,
+        minimum_role=None,
         admin_password=password,
         ip=IP,
     )
@@ -190,7 +195,7 @@ async def test_the_admin_creates_a_public_client(db: Conn, admin: User) -> None:
         [client.client_id],
     )
     assert await cursor.fetchall() == [
-        (admin.id, IP, {"first_party": True, "redirect_uris": 1})
+        (admin.id, IP, {"first_party": True, "redirect_uris": 1, **OPEN})
     ]
 
 
@@ -258,7 +263,7 @@ async def test_the_admin_changes_a_client_but_never_its_id(
         " AND action = 'identity.oauth_client_updated' AND target_id = %s",
         [app.client_id],
     )
-    assert await cursor.fetchall() == [(admin.id, {"scopes_narrowed": False})]
+    assert await cursor.fetchall() == [(admin.id, {"scopes_narrowed": False, **OPEN})]
 
 
 @pytest.mark.asyncio
@@ -324,7 +329,7 @@ async def test_fewer_scopes_end_every_grant_of_the_client(
         "SELECT details FROM audit_events WHERE created_at = now()"
         " AND action = 'identity.oauth_client_updated'"
     )
-    assert await cursor.fetchall() == [({"scopes_narrowed": True},)]
+    assert await cursor.fetchall() == [({"scopes_narrowed": True, **OPEN},)]
 
 
 @pytest.mark.asyncio

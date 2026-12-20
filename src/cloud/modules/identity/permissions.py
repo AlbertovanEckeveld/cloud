@@ -59,3 +59,12 @@ def role_allows(role: Role | None, permission: OrganizationPermission) -> bool:
     if role is None:
         return False
     return permission in ROLE_PERMISSIONS.get(role, frozenset())
+
+
+# Each role can do what the ones after it can (ROLE_PERMISSIONS above).
+_ROLE_RANK: Mapping[Role, int] = {Role.MEMBER: 1, Role.ADMIN: 2, Role.OWNER: 3}
+
+
+def role_at_least(role: Role | None, minimum: Role) -> bool:
+    """None (not a member) is never enough."""
+    return role is not None and _ROLE_RANK[role] >= _ROLE_RANK[minimum]

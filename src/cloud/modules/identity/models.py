@@ -91,6 +91,10 @@ class OAuthClient:
     redirect_uris: tuple[str, ...]
     scopes: frozenset[str]
     first_party: bool
+    # Who may log in: None for every account, or the members of this
+    # organization with at least this role. Both set or both None.
+    organization_id: uuid.UUID | None
+    minimum_role: Role | None
 
 
 @dataclass(frozen=True, slots=True)

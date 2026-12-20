@@ -1,4 +1,4 @@
-{# The fields of a client, for creating and for changing one: needs `draft` and `scopes_supported`. #}
+{# The fields of a client, for creating and for changing one: needs `draft`, `scopes_supported`, `organizations`, `roles` and `everyone`. #}
 <p>
   <label for="name">Naam (zichtbaar op het toestemmingsscherm)</label>
   <input id="name" name="name" value="{{ draft.name }}" autocomplete="off" maxlength="100" required>
@@ -21,4 +21,22 @@
     <input type="checkbox" name="first_party"{% if draft.first_party %} checked{% endif %}>
     Eigen app: gebruikers krijgen geen toestemmingsscherm
   </label>
+</p>
+<p>
+  <label for="access">Wie mag inloggen</label>
+  <select id="access" name="access" required>
+    <option value=""{% if not draft.access %} selected{% endif %} disabled>Kies…</option>
+    <option value="{{ everyone }}"{% if draft.access == everyone %} selected{% endif %}>Iedereen met een account</option>
+    {% for organization in organizations %}
+      <option value="{{ organization.id }}"{% if draft.access == organization.id | string %} selected{% endif %}>Alleen leden van {{ organization.name }}</option>
+    {% endfor %}
+  </select>
+</p>
+<p>
+  <label for="minimum_role">Minimale rol in die organisatie</label>
+  <select id="minimum_role" name="minimum_role">
+    {% for role, label in roles %}
+      <option value="{{ role }}"{% if draft.minimum_role == role %} selected{% endif %}>{{ label }}</option>
+    {% endfor %}
+  </select>
 </p>

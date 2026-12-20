@@ -182,3 +182,29 @@ we met de OpenID-conformance-suite.
   `offline_access`.
 - **Introspection (RFC 7662) volgt niet nu:** het is voor externe resource
   servers met een eigen secret (G4); onze modules hebben het niet nodig.
+
+## Aanvulling (2026-12-21): clientbeheer en toegang per organisatie (G4a, G4c)
+
+- **Apps beheren alleen platformbeheerders** (`clients.manage`), op
+  `/admin/clients`. Elke wijziging vraagt opnieuw het wachtwoord, met de
+  rem van het inloggen: een client bepaalt waar codes heen gaan, dus een
+  gestolen sessie alleen mag geen redirect-URI toevoegen. De regels voor
+  redirect-URI's zijn die van `make create-client`.
+- **Wijzigen** laat de `client_id` staan en gooit openstaande codes weg; minder
+  scopes beëindigt ook alle refresh-families en access-tokens van de client.
+  Verwijderen ruimt alles op (`ON DELETE CASCADE`).
+- **Een app is óf voor iedereen, óf voor één organisatie met een minimale rol**
+  (lid < beheerder < eigenaar), en dat wordt altijd expliciet gekozen: het
+  formulier en `make create-client` hebben geen standaard. Apps van vóór deze
+  stap zijn voor iedereen, zoals ze werkten.
+- **Gecontroleerd bij elk gebruik:** bij `/authorize` (vóór het
+  toestemmingsscherm, ook voor eigen apps: `access_denied`), bij het inwisselen
+  van een code, bij elke refresh en bij `/userinfo`. Wie de organisatie verlaat
+  of een lagere rol krijgt, verliest de app dus binnen de levensduur van een
+  access-token; de refresh-familie eindigt dan, zodat terugkomen haar niet
+  terugbrengt. Weigeringen staan in de audit-trail
+  (`identity.oauth_access_denied`).
+- **Een organisatie met apps kan niet weg** (`ON DELETE RESTRICT`): `SET NULL`
+  zou haar apps ongemerkt voor iedereen openzetten.
+- **Apps blijven van het platform, niet van de organisatie:** organisatiebeheerders
+  registreren geen apps (dat zou hen redirect-URI's laten kiezen). Kan later.

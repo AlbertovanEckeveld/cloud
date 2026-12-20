@@ -14,14 +14,15 @@ import psycopg
 from psycopg import AsyncConnection
 
 from cloud.core.config import ConfigError, load_database_url
-from cloud.modules.identity import oidc_service
-from cloud.modules.identity.models import OAuthClient
+from cloud.modules.identity import oidc_service, repo
+from cloud.modules.identity.models import OAuthClient, Role
 from cloud.modules.identity.oauth_server import SCOPES_SUPPORTED
-from cloud.modules.identity.service import IdentityError
+from cloud.modules.identity.service import IdentityError, InvalidInputError
 
 # offline_access (refresh tokens) only when asked for: long-lived access is
 # a choice, not a default.
 DEFAULT_SCOPES = ("openid", "profile", "email")
+EVERYONE = "everyone"
 
 
 def main(environ: Mapping[str, str]) -> int:
@@ -34,6 +35,13 @@ def main(environ: Mapping[str, str]) -> int:
             f" [{' '.join(DEFAULT_SCOPES)}]: "
         ).split()
         first_party = input("first party, no consent page? [y/N]: ").strip() == "y"
+        # No default: who may log in is always a choice someone made.
+        access = input(
+            f"who may log in: {EVERYONE!r}, or an organization's slug: "
+        ).strip()
+        minimum_role = None
+        if access != EVERYONE:
+            minimum_role = _role(input("minimum role, member/admin/owner: ").strip())
         client = asyncio.run(
             _create(
                 database_url.reveal(),
@@ -41,6 +49,8 @@ def main(environ: Mapping[str, str]) -> int:
                 redirect_uris=redirect_uris,
                 scopes=scopes or list(DEFAULT_SCOPES),
                 first_party=first_party,
+                organization_slug=None if access == EVERYONE else access,
+                minimum_role=minimum_role,
             )
         )
     except (ConfigError, IdentityError, psycopg.Error) as error:
@@ -57,15 +67,32 @@ async def _create(
     redirect_uris: list[str],
     scopes: list[str],
     first_party: bool,
+    organization_slug: str | None,
+    minimum_role: Role | None,
 ) -> OAuthClient:
     async with await AsyncConnection.connect(url) as conn, conn.transaction():
+        organization_id = None
+        if organization_slug is not None:
+            organization = await repo.get_organization_by_slug(conn, organization_slug)
+            if organization is None:
+                raise InvalidInputError(f"no organization {organization_slug!r}")
+            organization_id = organization.id
         return await oidc_service.create_client(
             conn,
             name=name,
             redirect_uris=redirect_uris,
             scopes=scopes,
             first_party=first_party,
+            organization_id=organization_id,
+            minimum_role=minimum_role,
         )
+
+
+def _role(value: str) -> Role:
+    try:
+        return Role(value)
+    except ValueError:
+        raise InvalidInputError("the role must be member, admin or owner") from None
 
 
 if __name__ == "__main__":

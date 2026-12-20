@@ -11,6 +11,9 @@
       <ul>{% for uri in client.redirect_uris %}<li><code>{{ uri }}</code></li>{% endfor %}</ul>
     </li>
     <li>Scopes: {{ client.scopes | sort | join(", ") }}</li>
+    <li>Wie mag inloggen:
+      {% if client.organization_id is none %}iedereen met een account{% else %}leden van {{ organization_name }}, vanaf de rol {% for role, label in roles %}{% if role == client.minimum_role %}{{ label }}{% endif %}{% endfor %}{% endif %}
+    </li>
   </ul>
   <p>Elke wijziging vraagt je eigen wachtwoord.</p>
   <h2>Wijzigen</h2>

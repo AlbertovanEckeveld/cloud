@@ -60,9 +60,13 @@ async def denied(
     raise HTTPException(status_code=status_code)
 
 
-async def checked_form(request: Request, max_part_size: int = 4096) -> FormData:
+async def checked_form(
+    request: Request, max_part_size: int = 4096, max_fields: int = 10
+) -> FormData:
     """The form, if its CSRF token matches; small limits, no file uploads."""
-    form = await request.form(max_files=0, max_fields=10, max_part_size=max_part_size)
+    form = await request.form(
+        max_files=0, max_fields=max_fields, max_part_size=max_part_size
+    )
     submitted = form.get(CSRF_FIELD)
     if not isinstance(submitted, str) or not csrf_valid(request, submitted):
         raise HTTPException(status_code=403)

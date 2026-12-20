@@ -16,7 +16,7 @@ from starlette.routing import Route
 from cloud.core.auth import CurrentUser, current_user
 from cloud.core.db import Pool
 from cloud.modules.identity import oidc_service, service
-from cloud.modules.identity.models import OAuthClient
+from cloud.modules.identity.models import OAuthClient, Organization, Role
 from cloud.modules.identity.oauth_server import SCOPES_SUPPORTED
 from cloud.modules.identity.web import (
     MAX_NAME_INPUT,
@@ -36,7 +36,14 @@ CLIENT_NOT_SAVED = (
     "De app is niet opgeslagen. Naam: 1-100 tekens. Redirect-URI's: 1 tot 10"
     " verschillende, één per regel, elk https (of http op 127.0.0.1 of [::1]),"
     " zonder '#', gebruikersnaam of hoofdletters in de host. Scopes: altijd openid."
+    " Kies wie mag inloggen: iedereen, of een organisatie met een minimale rol."
 )
+EVERYONE = "everyone"
+MAX_ACCESS_INPUT = 36  # a UUID
+# csrf, name, redirect URIs, four scopes, first party, access, role, password.
+MAX_CLIENT_FIELDS = 12
+
+type AccessRule = tuple[uuid.UUID | None, Role | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +54,9 @@ class ClientForm:
     redirect_uris: tuple[str, ...]
     scopes: tuple[str, ...]
     first_party: bool
+    # As typed: "" (not chosen yet), EVERYONE or an organization's id.
+    access: str
+    minimum_role: str
 
 
 async def admin_clients(request: Request) -> Response:
@@ -70,6 +80,11 @@ async def admin_create_client(request: Request) -> Response:
             request, actor, attempted, CLIENT_NOT_SAVED, 400, None
         )
     form, admin_password = parsed
+    rule = _access_rule(form)
+    if rule is None:
+        return await _clients_page_or_denied(
+            request, actor, attempted, CLIENT_NOT_SAVED, 400, form
+        )
     pool: Pool = request.state.db_pool
     try:
         async with pool.connection() as conn:
@@ -80,6 +95,8 @@ async def admin_create_client(request: Request) -> Response:
                 redirect_uris=form.redirect_uris,
                 scopes=form.scopes,
                 first_party=form.first_party,
+                organization_id=rule[0],
+                minimum_role=rule[1],
                 admin_password=admin_password,
                 ip=client_ip(request),
             )
@@ -126,6 +143,11 @@ async def admin_update_client(request: Request) -> Response:
             request, actor, target, attempted, CLIENT_NOT_SAVED, 400
         )
     form, admin_password = parsed
+    rule = _access_rule(form)
+    if rule is None:
+        return await _client_page_or_denied(
+            request, actor, target, attempted, CLIENT_NOT_SAVED, 400, form
+        )
     pool: Pool = request.state.db_pool
     try:
         async with pool.connection() as conn:
@@ -137,6 +159,8 @@ async def admin_update_client(request: Request) -> Response:
                 redirect_uris=form.redirect_uris,
                 scopes=form.scopes,
                 first_party=form.first_party,
+                organization_id=rule[0],
+                minimum_role=rule[1],
                 admin_password=admin_password,
                 ip=client_ip(request),
             )
@@ -181,7 +205,9 @@ async def admin_delete_client(request: Request) -> Response:
 
 async def _checked_client_form(request: Request) -> FormData:
     # A bigger part than the default: up to ten redirect URIs in one field.
-    return await checked_form(request, max_part_size=MAX_REDIRECT_URIS_INPUT)
+    return await checked_form(
+        request, max_part_size=MAX_REDIRECT_URIS_INPUT, max_fields=MAX_CLIENT_FIELDS
+    )
 
 
 def _parse_client_form(form: FormData) -> tuple[ClientForm, str] | None:
@@ -189,10 +215,15 @@ def _parse_client_form(form: FormData) -> tuple[ClientForm, str] | None:
     name, uris = form.get("name"), form.get("redirect_uris")
     admin_password = form.get("admin_password")
     scopes = form.getlist("scope")
+    access, role = form.get("access", ""), form.get("minimum_role", "")
     if (
         not isinstance(name, str)
         or not isinstance(uris, str)
         or not isinstance(admin_password, str)
+        or not isinstance(access, str)
+        or not isinstance(role, str)
+        or len(access) > MAX_ACCESS_INPUT
+        or len(role) > MAX_ACCESS_INPUT
         or len(name) > MAX_NAME_INPUT
         or len(uris) > MAX_REDIRECT_URIS_INPUT
         or len(admin_password) > MAX_PASSWORD_INPUT
@@ -205,8 +236,20 @@ def _parse_client_form(form: FormData) -> tuple[ClientForm, str] | None:
         redirect_uris=tuple(line.strip() for line in uris.splitlines() if line.strip()),
         scopes=tuple(str(s) for s in scopes),
         first_party=form.get("first_party") == "on",
+        access=access,
+        minimum_role=role,
     )
     return typed, admin_password
+
+
+def _access_rule(form: ClientForm) -> AccessRule | None:
+    """None if no valid choice was made: there is no default on purpose."""
+    if form.access == EVERYONE:
+        return None, None
+    try:
+        return uuid.UUID(form.access), Role(form.minimum_role)
+    except ValueError:
+        return None
 
 
 async def _change_failed(
@@ -272,10 +315,14 @@ async def _clients_page(
     pool: Pool = request.state.db_pool
     async with pool.connection() as conn:
         clients = await oidc_service.list_clients(conn, actor.id)
+        organizations = await oidc_service.organizations_for_clients(conn, actor.id)
     context = {
-        "clients": clients,
+        "groups": _grouped(clients, organizations),
+        "organizations": organizations,
         "draft": form or _NEW_CLIENT,
         "scopes_supported": SCOPES_SUPPORTED,
+        "roles": ROLES,
+        "everyone": EVERYONE,
         "error": error,
     }
     return page(request, "admin_clients.html", context, status_code=status_code)
@@ -295,10 +342,18 @@ async def _client_page(
             client = await oidc_service.client_for_admin(conn, actor.id, target)
         except oidc_service.UnknownClientError:
             raise HTTPException(status_code=404) from None
+        organizations = await oidc_service.organizations_for_clients(conn, actor.id)
+    names = {o.id: o.name for o in organizations}
     context = {
         "client": client,
+        "organization_name": names.get(client.organization_id)
+        if client.organization_id
+        else None,
+        "organizations": organizations,
         "draft": form or _draft_of(client),
         "scopes_supported": SCOPES_SUPPORTED,
+        "roles": ROLES,
+        "everyone": EVERYONE,
         "error": error,
     }
     return page(request, "admin_client.html", context, status_code=status_code)
@@ -325,7 +380,22 @@ def _draft_of(client: OAuthClient) -> ClientForm:
         redirect_uris=client.redirect_uris,
         scopes=tuple(client.scopes),
         first_party=client.first_party,
+        access=EVERYONE
+        if client.organization_id is None
+        else str(client.organization_id),
+        minimum_role="" if client.minimum_role is None else client.minimum_role,
     )
+
+
+def _grouped(
+    clients: list[OAuthClient], organizations: list[Organization]
+) -> list[tuple[str, list[OAuthClient]]]:
+    """For everyone first, then per organization; empty groups left out."""
+    groups = [("Voor iedereen", [c for c in clients if c.organization_id is None])]
+    for organization in organizations:
+        bound = [c for c in clients if c.organization_id == organization.id]
+        groups.append((organization.name, bound))
+    return [(title, members) for title, members in groups if members]
 
 
 # The scopes most apps need; the admin ticks offline_access on purpose.
@@ -334,6 +404,13 @@ _NEW_CLIENT = ClientForm(
     redirect_uris=(),
     scopes=("openid", "profile", "email"),
     first_party=False,
+    access="",  # no default: the admin chooses who may log in
+    minimum_role=Role.MEMBER,
+)
+ROLES = (
+    (Role.MEMBER, "lid"),
+    (Role.ADMIN, "beheerder"),
+    (Role.OWNER, "eigenaar"),
 )
 
 routes = [
