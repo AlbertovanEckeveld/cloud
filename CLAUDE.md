@@ -88,7 +88,8 @@ het als suggestie.
 
 ## Stack
 
-- Python 3.13, ASGI via Starlette + uvicorn
+- Python 3.14, ASGI via Starlette + uvicorn
+- Pakketbeheer: uv, met `uv.lock` (vastgepinde versies met hashes)
 - PostgreSQL via psycopg 3 (async). Geen ORM: gewone SQL.
 - Object storage: RustFS via de S3-API (achter `core/storage.py`)
 - Events met Home Assistant en Frigate: MQTT
