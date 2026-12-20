@@ -1,7 +1,7 @@
 import pytest
 from starlette.applications import Starlette
-from starlette.types import Message, Scope
 
+from asgi_support import call
 from cloud.app import build_app, create_app
 from cloud.core.config import Config, Environment, Secret
 
@@ -12,34 +12,8 @@ PRODUCTION = Config(
 
 
 async def request(app: Starlette, method: str, path: str) -> tuple[int, bytes]:
-    """Call the ASGI app directly: no HTTP client dependency needed."""
-    scope: Scope = {
-        "type": "http",
-        "asgi": {"version": "3.0"},
-        "http_version": "1.1",
-        "method": method,
-        "scheme": "http",
-        "path": path,
-        "raw_path": path.encode(),
-        "root_path": "",
-        "query_string": b"",
-        "headers": [],
-        "server": ("testserver", 80),
-        "client": ("127.0.0.1", 50000),
-    }
-    sent: list[Message] = []
-
-    async def receive() -> Message:
-        return {"type": "http.request", "body": b"", "more_body": False}
-
-    async def send(message: Message) -> None:
-        sent.append(message)
-
-    await app(scope, receive, send)
-    status = next(m["status"] for m in sent if m["type"] == "http.response.start")
-    chunks = [m for m in sent if m["type"] == "http.response.body"]
-    body = b"".join(m.get("body", b"") for m in chunks)
-    return status, body
+    response = await call(app, method, path)
+    return response.status, response.body
 
 
 @pytest.mark.asyncio
@@ -71,6 +45,7 @@ def test_debug_follows_config() -> None:
     assert create_app(PRODUCTION).debug is False
 
 
+@pytest.mark.usefixtures("restore_logging")
 def test_build_app_reads_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CLOUD_ENV", "development")
     monkeypatch.setenv("CLOUD_DEBUG", "true")
@@ -93,3 +68,10 @@ async def test_lifespan_opens_and_closes_the_pool(test_database_url: Secret) -> 
             await conn.execute("SELECT 1")
 
     assert pool.closed
+
+
+@pytest.mark.asyncio
+async def test_responses_carry_a_request_id() -> None:
+    response = await call(create_app(PRODUCTION), "GET", "/healthz")
+
+    assert len(response.headers["x-request-id"]) == 32
