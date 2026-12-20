@@ -1,0 +1,27 @@
+.PHONY: install dev test lint typecheck security audit check
+
+install:  ## venv exactly as in uv.lock, plus the git hooks
+	uv sync --locked
+	uv run pre-commit install
+
+dev:  ## local only (127.0.0.1); needs .env, copy it from .env.example
+	uv run --env-file .env uvicorn --factory cloud.app:build_app \
+		--app-dir src --host 127.0.0.1 --port 8000 --reload --no-server-header
+
+test:
+	uv run pytest
+
+lint:
+	uv run ruff check
+	uv run ruff format --check
+
+typecheck:
+	uv run mypy
+
+security:
+	uv run bandit -q -r src
+
+audit:  ## known vulnerabilities in the locked dependencies
+	uv run pip-audit
+
+check: lint typecheck test security audit

@@ -1,0 +1,50 @@
+[project]
+name = "ave-cloud"
+version = "0.1.0"
+description = "Self-hosted private cloud"
+requires-python = ">=3.14"
+dependencies = [
+    "starlette>=1.11.2",
+    "uvicorn>=0.58.0",
+]
+
+[tool.uv]
+# The app runs from source (src/ on the path); no wheel is built, so no
+# build backend is needed.
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+# Fails the run when coverage drops below the 85% minimum from CLAUDE.md.
+addopts = "--strict-markers --cov=src --cov-report=term-missing --cov-fail-under=85"
+
+[tool.mypy]
+strict = true
+mypy_path = "src"
+files = ["src", "tests"]
+
+[tool.ruff]
+target-version = "py314"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+# E/W/F: errors, I: import order, B: likely bugs, UP: modern syntax,
+# N: naming, S: security (bandit rules), SIM: simpler code.
+select = ["E", "W", "F", "I", "B", "UP", "N", "S", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+# assert is how pytest checks results.
+"tests/**" = ["S101"]
+
+[dependency-groups]
+dev = [
+    "bandit>=1.9.4",
+    "mypy>=2.5.0",
+    "pip-audit>=2.10.1",
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.8",
+]

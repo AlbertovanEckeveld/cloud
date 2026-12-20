@@ -1,56 +1,31 @@
-# If you prefer the allow list template instead of the deny list, see community template:
-# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
-#
-# Binaries for programs and plugins
-*.exe
-*.exe~
-*.dll
-*.so
-*.dylib
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
 
-# Test binary, built with `go test -c`
-*.test
+# Virtual environment (managed by uv)
+.venv/
 
-# Code coverage profiles and other test artifacts
-*.out
-coverage.*
-!coverage.go
-*.coverprofile
-profile.cov
+# Build and packaging output
+build/
+dist/
+*.egg-info/
 
-# Dependency directories (remove the comment below to include it)
-# vendor/
+# Tool caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
-# Go workspace file
-go.work
-go.work.sum
+# Coverage reports
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
 
-# env file
+# Local configuration; contains secrets (.env.example is the template)
 .env
-
-# Editor/IDE
-# .idea/
-# .vscode/
 
 # Local AI-assistant notes; contain credentials
 .skills/
 
-# Visual Studio Code settings
+# Editor settings
 .vscode/
-
-# Build output
-/bin/
-
-# Desktop app: dependencies and the built window (made by make desktop-web)
-/desktop/frontend/node_modules/
-/desktop/frontend/dist/
-
-# Deployment secrets (deploy/*.example are the templates)
-/deploy/.env
-/deploy/platform.env
-/deploy/release.env
-/deploy/release.env.new
-/deploy/rejected
-
-# Development mail (MAIL_DEV_DIR): contains activation links
-/.mail/
