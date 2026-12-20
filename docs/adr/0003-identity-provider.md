@@ -163,3 +163,22 @@ we met de OpenID-conformance-suite.
   gebruik). Intrekken via `/revoke` en bij een wachtwoordreset volgt in G3b.
 - **Gebruikte tokens blijven bewaard tot hun familie eindigt**, zodat hergebruik
   herkend wordt; daarna worden ze opgeruimd.
+
+## Aanvulling (2026-12-21): intrekken (G3b)
+
+- **`/revoke` (RFC 7009)** via Authlib's `RevocationEndpoint`; de client meldt
+  zich aan met `none`. Een refresh-token intrekken beëindigt zijn familie met
+  haar access-tokens; een access-token intrekken alleen dat token.
+- **Het token wordt als access- én als refresh-token opgezocht**; de
+  `token_type_hint` is maar een hint (RFC 7009 §2.1).
+- **Een onbekend token krijgt dezelfde 200** (§2.2). Een token van een andere
+  client wordt geweigerd (`invalid_grant`) en blijft geldig.
+- **Overal uitloggen is ook uit alle apps.** Waar de sessies van een gebruiker
+  overal eindigen, eindigen ook alle refresh-families en access-tokens:
+  blokkeren, wachtwoordreset door een beheerder, zelf het wachtwoord wijzigen
+  en een MFA-reset. Bij blokkeren is dat nodig, anders zouden oude tokens
+  terugkomen als het account weer aan gaat.
+- **Uitloggen in de browser laat app-toegang staan:** dat is de betekenis van
+  `offline_access`.
+- **Introspection (RFC 7662) volgt niet nu:** het is voor externe resource
+  servers met een eigen secret (G4); onze modules hebben het niet nodig.

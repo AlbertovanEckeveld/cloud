@@ -37,8 +37,10 @@ from cloud.modules.identity.oauth_server import (
     IdTokenSigner,
     OAuthReply,
     OAuthRequest,
+    Revocable,
     check_authorization,
     issue_token,
+    revoke_token,
     user_claims,
 )
 from cloud.modules.identity.service import InvalidInputError, NotAllowedError
@@ -53,6 +55,7 @@ MAX_SESSION_TOKEN = 100
 MAX_CODE_LENGTH = 100  # ours are 48 characters
 MAX_ACCESS_TOKEN_LENGTH = 100  # ours are 43 characters
 MAX_REFRESH_TOKEN_LENGTH = 100  # ours are 43 characters
+MAX_REVOKE_TOKEN_LENGTH = 100  # an access or a refresh token
 MAX_CLIENT_NAME = 100
 MAX_REDIRECT_URIS = 10
 MAX_REDIRECT_URI_LENGTH = 2000  # as the database allows
@@ -219,6 +222,54 @@ async def _store_new_tokens(conn: Conn, context: Context) -> None:
         await repo.insert_access_token(
             conn, new, _digest(new.token), ACCESS_TOKEN_LIFETIME
         )
+
+
+async def revoke(conn: Conn, request: OAuthRequest) -> OAuthReply:
+    """One /revoke request (RFC 7009): end a token of the asking client.
+
+    A refresh token ends its whole family, an access token only itself. An
+    unknown token gets the same 200: the answer says nothing about it.
+    """
+    client = token_hash = None
+    target: Revocable | None = None
+    if not request.repeats_a_parameter:  # refused by revoke_token
+        data = request.payload.data
+        client = await _client(conn, data.get("client_id", ""))
+        value = data.get("token", "")
+        if client is not None and 0 < len(value) <= MAX_REVOKE_TOKEN_LENGTH:
+            token_hash = _digest(value)
+            target = await _revocable(conn, token_hash)
+    context = Context(client=client, revocable=target)
+    reply = revoke_token(context, request)
+    revoked = context.revoked
+    if revoked is not None and client is not None and token_hash is not None:
+        if revoked.family_id is not None:
+            await repo.revoke_refresh_family(conn, revoked.family_id)
+        else:
+            await repo.delete_access_token(conn, token_hash)
+        await record(
+            conn,
+            AuditEvent(
+                action="identity.oauth_token_revoked",
+                outcome=Outcome.SUCCESS,
+                actor_id=revoked.user_id,
+                target_type="oauth_client",
+                target_id=client.client_id,
+                details={"kind": "access" if revoked.family_id is None else "refresh"},
+            ),
+        )
+    return reply
+
+
+async def _revocable(conn: Conn, token_hash: bytes) -> Revocable | None:
+    access = await repo.get_access_token(conn, token_hash)
+    if access is not None:
+        return Revocable(access.client_id, access.user_id, family_id=None)
+    found = await repo.find_refresh_token(conn, token_hash)
+    if found is None:
+        return None
+    family = found.token
+    return Revocable(family.client_id, family.user_id, family.family_id)
 
 
 async def userinfo(conn: Conn, access_token: str) -> dict[str, object] | None:

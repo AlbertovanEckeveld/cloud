@@ -26,6 +26,7 @@ def test_every_endpoint_lives_under_the_issuer() -> None:
     assert document["token_endpoint"] == f"{ISSUER}/token"
     assert document["userinfo_endpoint"] == f"{ISSUER}/userinfo"
     assert document["jwks_uri"] == f"{ISSUER}/jwks.json"
+    assert document["revocation_endpoint"] == f"{ISSUER}/revoke"
 
 
 def test_only_what_is_implemented_is_published() -> None:
@@ -53,7 +54,7 @@ def test_only_what_is_implemented_is_published() -> None:
     assert document["claims_parameter_supported"] is False
     for absent in (
         "registration_endpoint",
-        "revocation_endpoint",
+        "introspection_endpoint",
         "end_session_endpoint",
     ):
         assert absent not in document
@@ -73,7 +74,14 @@ async def test_the_route_serves_it_for_the_configured_origin(client: Client) -> 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "key", ["authorization_endpoint", "jwks_uri", "token_endpoint", "userinfo_endpoint"]
+    "key",
+    [
+        "authorization_endpoint",
+        "jwks_uri",
+        "revocation_endpoint",
+        "token_endpoint",
+        "userinfo_endpoint",
+    ],
 )
 async def test_every_published_endpoint_exists(client: Client, key: str) -> None:
     document = discovery_document("http://testserver")

@@ -113,26 +113,51 @@ async def token(request: Request) -> Response:
     The client proves itself with the PKCE verifier. Cross-site browser
     requests are refused by the origin check, on purpose: no CORS.
     """
+    oauth_request = await _app_request(request, "/token")
+    if oauth_request is None:
+        return _token_reply(OAuthReply(400, {"error": "invalid_request"}, None))
+    pool: Pool = request.state.db_pool
+    async with pool.connection() as conn:
+        reply = await oidc_service.token(
+            conn,
+            oauth_request,
+            keys=request.state.signing_keys,
+            issuer=request.state.public_origin,
+        )
+    return _token_reply(reply)
+
+
+async def revoke(request: Request) -> Response:
+    """RFC 7009, called by the app (on logout, say); like /token, no cookies."""
+    oauth_request = await _app_request(request, "/revoke")
+    if oauth_request is None:
+        return _token_reply(OAuthReply(400, {"error": "invalid_request"}, None))
+    pool: Pool = request.state.db_pool
+    async with pool.connection() as conn:
+        reply = await oidc_service.revoke(conn, oauth_request)
+    return _token_reply(reply)
+
+
+async def _app_request(request: Request, path: str) -> OAuthRequest | None:
+    """The form an app posts to /token or /revoke; None if it is not one."""
     content_type = request.headers.get("content-type", "").partition(";")[0]
     if content_type.strip().lower() != FORM_URLENCODED:
-        return _token_reply(OAuthReply(400, {"error": "invalid_request"}, None))
+        return None
     form = await request.form(max_files=0, max_fields=10, max_part_size=4096)
     fields = [(k, v) for k, v in form.multi_items() if isinstance(v, str)]
     origin: str = request.state.public_origin
-    oauth_request = OAuthRequest(
+    return OAuthRequest(
         method="POST",
-        uri=f"{origin}/token",  # our own origin, never the Host header
+        uri=f"{origin}{path}",  # our own origin, never the Host header
         headers=dict(request.headers),
         query=[],
         form=fields,
         from_query=False,
     )
-    pool: Pool = request.state.db_pool
-    async with pool.connection() as conn:
-        reply = await oidc_service.token(
-            conn, oauth_request, keys=request.state.signing_keys, issuer=origin
-        )
-    return _token_reply(reply)
+
+
+def _token_reply(reply: OAuthReply) -> Response:
+    return JSONResponse(reply.body, status_code=reply.status, headers=NO_STORE)
 
 
 async def userinfo(request: Request) -> Response:
@@ -163,10 +188,6 @@ def _bearer_refused(error: str | None) -> Response:
     )
 
 
-def _token_reply(reply: OAuthReply) -> Response:
-    return JSONResponse(reply.body, status_code=reply.status, headers=NO_STORE)
-
-
 def _reply(request: Request, reply: OAuthReply) -> Response:
     if reply.location is None:
         # Never redirected: the client or its redirect URI is not valid.
@@ -189,5 +210,6 @@ routes = [
     Route("/authorize", authorize, methods=["GET"]),
     Route("/authorize", authorize_decision, methods=["POST"]),
     Route("/token", token, methods=["POST"]),
+    Route("/revoke", revoke, methods=["POST"]),
     Route("/userinfo", userinfo, methods=["GET", "POST"]),
 ]

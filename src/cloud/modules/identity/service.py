@@ -225,6 +225,8 @@ async def set_user_status(
     await repo.set_user_status(conn, user_id, status)
     if status is Status.DISABLED:
         await repo.revoke_user_sessions(conn, user_id)
+        # Apps too: enabling the account again must not bring old tokens back.
+        await repo.revoke_user_oauth_grants(conn, user_id)
     action = (
         "identity.user_disabled"
         if status is Status.DISABLED
@@ -390,8 +392,9 @@ async def set_password(
     _check_password_policy(password, user)
     await repo.set_password_hash(conn, user.id, await passwords.hash_password(password))
     # A reset usually means the account may be in the wrong hands: end every
-    # session, wherever it is.
+    # session and every app's access, wherever it is.
     await repo.revoke_user_sessions(conn, user.id)
+    await repo.revoke_user_oauth_grants(conn, user.id)
     await _audit(conn, "identity.password_set", actor_id, "user", user.id)
 
 
@@ -405,8 +408,8 @@ async def change_password(
 ) -> None:
     """A user changes their own password; the current one is required.
 
-    Every other session of the user ends; `keep_session` (the one making the
-    change) stays logged in.
+    Every other session of the user ends, and so does every app's access;
+    `keep_session` (the one making the change) stays logged in.
     """
     user = await repo.get_user(conn, user_id)
     if user is None or user.status is not Status.ACTIVE:
@@ -418,6 +421,7 @@ async def change_password(
     await repo.set_password_hash(conn, user.id, await passwords.hash_password(new))
     keep = None if keep_session is None else _hash_token(keep_session)
     await repo.revoke_user_sessions(conn, user.id, keep_token_hash=keep)
+    await repo.revoke_user_oauth_grants(conn, user.id)
     await _audit(conn, "identity.password_changed", user.id, "user", user.id)
 
 
@@ -807,8 +811,9 @@ async def reset_mfa(conn: Conn, actor_id: uuid.UUID | None, user_id: uuid.UUID) 
     if await repo.get_user(conn, user_id) is None:
         raise InvalidInputError("user does not exist")
     await repo.delete_mfa(conn, user_id)
-    # Whoever has the lost phone may also have a session on it.
+    # Whoever has the lost phone may also have a session or an app on it.
     await repo.revoke_user_sessions(conn, user_id)
+    await repo.revoke_user_oauth_grants(conn, user_id)
     await _audit(conn, "identity.mfa_reset", actor_id, "user", user_id)
 
 

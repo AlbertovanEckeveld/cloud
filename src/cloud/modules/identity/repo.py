@@ -827,6 +827,20 @@ async def revoke_refresh_family(conn: Conn, family_id: uuid.UUID) -> None:
     await conn.execute("DELETE FROM access_tokens WHERE family_id = %s", [family_id])
 
 
+async def delete_access_token(conn: Conn, token_hash: bytes) -> None:
+    await conn.execute("DELETE FROM access_tokens WHERE token_hash = %s", [token_hash])
+
+
+async def revoke_user_oauth_grants(conn: Conn, user_id: uuid.UUID) -> None:
+    """End every app's access for this user: all families, all access tokens."""
+    await conn.execute(
+        "UPDATE refresh_token_families SET revoked_at = now()"
+        " WHERE user_id = %s AND revoked_at IS NULL",
+        [user_id],
+    )
+    await conn.execute("DELETE FROM access_tokens WHERE user_id = %s", [user_id])
+
+
 async def purge_refresh_families(conn: Conn) -> None:
     # Revoked families stay until they expire: a reuse must still be seen.
     await conn.execute("DELETE FROM refresh_token_families WHERE expires_at <= now()")

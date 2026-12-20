@@ -32,6 +32,7 @@ from authlib.oauth2.rfc6749 import (
     OAuth2Payload,
     grants,
 )
+from authlib.oauth2.rfc7009 import RevocationEndpoint
 from authlib.oauth2.rfc7636 import CodeChallenge
 from authlib.oidc.core import AuthorizationCodeMixin, OpenIDCode
 from authlib.oidc.core.errors import ConsentRequiredError
@@ -92,6 +93,15 @@ class IdTokenSigner:
     issuer: str
 
 
+@dataclass(frozen=True, slots=True)
+class Revocable:
+    """A token found for /revoke: whose, and if a refresh token, its family."""
+
+    client_id: uuid.UUID
+    user_id: uuid.UUID
+    family_id: uuid.UUID | None  # None: an access token, only it ends
+
+
 @dataclass(slots=True)
 class Context:
     """Everything one request may read, loaded beforehand, plus its writes."""
@@ -110,6 +120,9 @@ class Context:
     signer: IdTokenSigner | None = None
     new_access_tokens: list[NewAccessToken] = field(default_factory=list)
     new_refresh_tokens: list[NewRefreshToken] = field(default_factory=list)
+    # /revoke: found by its hash beforehand; set to revoked if Authlib agrees
+    revocable: Revocable | None = None
+    revoked: Revocable | None = None
 
 
 class OAuthRequest(OAuth2Request):  # type: ignore[misc]  # Authlib is untyped
@@ -299,6 +312,31 @@ class _RefreshTokenGrant(grants.RefreshTokenGrant):  # type: ignore[misc]  # unt
         pass  # marked used by the service, in the same transaction
 
 
+class _RevocableToken:
+    """What Authlib asks of a token to revoke (duck-typed, no Authlib base)."""
+
+    def __init__(self, target: Revocable) -> None:
+        self.target = target
+
+    def check_client(self, client: _Client) -> bool:
+        return client.client.id == self.target.client_id
+
+
+class _Revocation(RevocationEndpoint):  # type: ignore[misc]  # Authlib is untyped
+    CLIENT_AUTH_METHODS = ["none"]
+
+    def query_token(
+        self, token_string: str, token_type_hint: str | None
+    ) -> _RevocableToken | None:
+        # Looked up by its hash beforehand, as access and as refresh token:
+        # the hint is only a hint (RFC 7009 2.1).
+        target = self.server.context.revocable
+        return None if target is None else _RevocableToken(target)
+
+    def revoke_token(self, token: _RevocableToken, request: OAuthRequest) -> None:
+        self.server.context.revoked = token.target  # the service writes it
+
+
 class _S256Only(CodeChallenge):  # type: ignore[misc]  # Authlib is untyped
     """PKCE with S256, required for every client and already at /authorize.
 
@@ -391,6 +429,8 @@ def discovery_document(issuer: str) -> dict[str, object]:
         "response_types_supported": ["code"],
         "response_modes_supported": ["query"],
         "grant_types_supported": ["authorization_code", "refresh_token"],
+        "revocation_endpoint": f"{issuer}/revoke",
+        "revocation_endpoint_auth_methods_supported": ["none"],
         "subject_types_supported": ["public"],
         "id_token_signing_alg_values_supported": [ALGORITHM],
         "token_endpoint_auth_methods_supported": ["none"],
@@ -437,6 +477,7 @@ class _Server(AuthorizationServer):  # type: ignore[misc]  # Authlib is untyped
             _AuthorizationCodeGrant, [_S256Only(required=True), _OpenID(context)]
         )
         self.register_grant(_RefreshTokenGrant)
+        self.register_endpoint(_Revocation)
         self.register_token_generator("default", _bearer_token)
 
     def query_client(self, client_id: str) -> _Client | None:
@@ -559,10 +600,23 @@ def issue_token(context: Context, request: OAuthRequest) -> OAuthReply:
     """Answer a /token request: the tokens, or the error (never redirected)."""
     server = _Server(context)
     if request.repeats_a_parameter:
-        # RFC 6749 3.2. Authlib reads some values first-wins and others
-        # last-wins, so a repeated one could stand in for the checked one.
-        error = InvalidRequestError("a parameter is repeated")
-        refused: OAuthReply = server.handle_error_response(request, error)
-        return refused
+        return _repeated(server, request)
     reply: OAuthReply = server.create_token_response(request)
     return reply
+
+
+def revoke_token(context: Context, request: OAuthRequest) -> OAuthReply:
+    """Answer a /revoke request; `context.revoked` says what to end."""
+    server = _Server(context)
+    if request.repeats_a_parameter:
+        return _repeated(server, request)
+    reply: OAuthReply = server.create_endpoint_response("revocation", request)
+    return reply
+
+
+def _repeated(server: _Server, request: OAuthRequest) -> OAuthReply:
+    # RFC 6749 3.2. Authlib reads some values first-wins and others
+    # last-wins, so a repeated one could stand in for the checked one.
+    error = InvalidRequestError("a parameter is repeated")
+    refused: OAuthReply = server.handle_error_response(request, error)
+    return refused
