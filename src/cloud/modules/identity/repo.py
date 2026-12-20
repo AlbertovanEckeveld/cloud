@@ -45,6 +45,39 @@ async def get_user(conn: Conn, user_id: uuid.UUID) -> User | None:
     )
 
 
+async def get_user_by_username(conn: Conn, username: str) -> User | None:
+    cursor = await conn.execute("SELECT id FROM users WHERE username = %s", [username])
+    row = await cursor.fetchone()
+    return None if row is None else await get_user(conn, row[0])
+
+
+async def platform_admin_exists(conn: Conn) -> bool:
+    cursor = await conn.execute("SELECT 1 FROM users WHERE is_platform_admin LIMIT 1")
+    return await cursor.fetchone() is not None
+
+
+async def lock_bootstrap(conn: Conn) -> None:
+    """Serialize admin bootstraps until commit, so only one can succeed."""
+    await conn.execute("SELECT pg_advisory_xact_lock(727003)")
+
+
+async def get_password_hash(conn: Conn, user_id: uuid.UUID) -> str | None:
+    cursor = await conn.execute(
+        "SELECT hash FROM password_credentials WHERE user_id = %s", [user_id]
+    )
+    row = await cursor.fetchone()
+    return None if row is None else str(row[0])
+
+
+async def set_password_hash(conn: Conn, user_id: uuid.UUID, password_hash: str) -> None:
+    await conn.execute(
+        "INSERT INTO password_credentials (id, user_id, hash, created_at, updated_at)"
+        " VALUES (%s, %s, %s, now(), now())"
+        " ON CONFLICT (user_id) DO UPDATE SET hash = EXCLUDED.hash",
+        [uuid.uuid7(), user_id, password_hash],
+    )
+
+
 async def insert_organization(conn: Conn, organization: Organization) -> None:
     await conn.execute(
         "INSERT INTO organizations (id, slug, name, created_at, updated_at)"

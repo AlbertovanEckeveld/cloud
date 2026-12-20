@@ -8,31 +8,16 @@ from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 
 from cloud.core.config import Secret
-from cloud.modules.identity import repo, service
+from cloud.modules.identity import service
 from cloud.modules.identity.models import Role, Status, User
 from cloud.modules.identity.service import (
     ConflictError,
     InvalidInputError,
     NotAllowedError,
 )
+from identity_support import seed_user
 
 type Conn = AsyncConnection[TupleRow]
-
-
-async def seed_user(
-    conn: Conn, username: str, *, platform_admin: bool = False, disabled: bool = False
-) -> User:
-    """Inserts directly through the repo: tests need users before any admin."""
-    user = User(
-        id=uuid.uuid7(),
-        username=username,
-        display_name=username.title(),
-        email=None,
-        status=Status.DISABLED if disabled else Status.ACTIVE,
-        is_platform_admin=platform_admin,
-    )
-    await repo.insert_user(conn, user)
-    return user
 
 
 @pytest_asyncio.fixture
@@ -41,7 +26,12 @@ async def admin(db: Conn) -> User:
 
 
 async def audit_actions(conn: Conn) -> list[str]:
-    cursor = await conn.execute("SELECT action FROM audit_events ORDER BY id")
+    # Only this transaction's events: committed tests leave events behind,
+    # and those can never be deleted. now() is the transaction's start time,
+    # which the timestamps trigger also uses for created_at.
+    cursor = await conn.execute(
+        "SELECT action FROM audit_events WHERE created_at = now() ORDER BY id"
+    )
     return [row[0] for row in await cursor.fetchall()]
 
 

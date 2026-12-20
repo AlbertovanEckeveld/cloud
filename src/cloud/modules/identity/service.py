@@ -16,7 +16,7 @@ from psycopg.errors import UniqueViolation
 from psycopg.rows import TupleRow
 
 from cloud.core.audit import AuditEvent, Outcome, record
-from cloud.modules.identity import repo
+from cloud.modules.identity import passwords, repo
 from cloud.modules.identity.models import Organization, Role, Status, User
 
 type Conn = AsyncConnection[TupleRow]
@@ -102,6 +102,90 @@ async def create_organization(
         conn, "identity.organization_created", actor_id, "organization", organization.id
     )
     return organization
+
+
+# --- passwords ----------------------------------------------------------------
+
+
+async def bootstrap_admin(
+    conn: Conn, *, username: str, display_name: str, password: str
+) -> User:
+    """Create the very first platform admin; refused once any admin exists.
+
+    Run inside a transaction: the lock that makes concurrent bootstraps safe
+    lasts until commit.
+    """
+    await repo.lock_bootstrap(conn)
+    if await repo.platform_admin_exists(conn):
+        raise NotAllowedError("a platform admin already exists")
+    user = User(
+        id=uuid.uuid7(),
+        username=_normalize_username(username),
+        display_name=_check_name("display name", display_name),
+        email=None,
+        status=Status.ACTIVE,
+        is_platform_admin=True,
+    )
+    _check_password_policy(password, user)
+    async with _conflicts_as_errors(conn):
+        await repo.insert_user(conn, user)
+    await repo.set_password_hash(conn, user.id, await passwords.hash_password(password))
+    await _audit(conn, "identity.admin_bootstrapped", None, "user", user.id)
+    return user
+
+
+async def set_password(
+    conn: Conn, actor_id: uuid.UUID, user_id: uuid.UUID, password: str
+) -> None:
+    """A platform admin sets (resets) someone's password."""
+    await _require_platform_admin(conn, actor_id)
+    user = await repo.get_user(conn, user_id)
+    if user is None:
+        raise InvalidInputError("user does not exist")
+    _check_password_policy(password, user)
+    await repo.set_password_hash(conn, user.id, await passwords.hash_password(password))
+    await _audit(conn, "identity.password_set", actor_id, "user", user.id)
+
+
+async def change_password(
+    conn: Conn, user_id: uuid.UUID, *, current: str, new: str
+) -> None:
+    """A user changes their own password; the current one is required."""
+    user = await repo.get_user(conn, user_id)
+    if user is None or user.status is not Status.ACTIVE:
+        raise NotAllowedError("not allowed")
+    stored = await repo.get_password_hash(conn, user.id)
+    if stored is None or not await passwords.verify_password(stored, current):
+        raise NotAllowedError("current password is wrong")
+    _check_password_policy(new, user)
+    await repo.set_password_hash(conn, user.id, await passwords.hash_password(new))
+    await _audit(conn, "identity.password_changed", user.id, "user", user.id)
+
+
+async def verify_password(conn: Conn, username: str, password: str) -> User | None:
+    """The user if `password` is theirs and the account is active, else None.
+
+    Every failure takes about the same time and gives the same answer, so
+    the result reveals nothing about which usernames exist.
+    """
+    if len(password) > passwords.MAX_LENGTH:
+        return None
+    user = await repo.get_user_by_username(conn, username.lower())
+    stored = None if user is None else await repo.get_password_hash(conn, user.id)
+    if user is None or stored is None:
+        await passwords.verify_against_dummy(password)
+        return None
+    if not await passwords.verify_password(stored, password):
+        return None
+    if user.status is not Status.ACTIVE:
+        return None
+    if passwords.needs_rehash(stored):
+        # Parameters were raised since this hash was made: upgrade it now,
+        # while the plaintext is at hand.
+        await repo.set_password_hash(
+            conn, user.id, await passwords.hash_password(password)
+        )
+    return user
 
 
 # --- memberships (organization owners and admins) -------------------------
@@ -220,6 +304,12 @@ async def _refuse_last_owner(conn: Conn, organization_id: uuid.UUID) -> None:
         raise NotAllowedError("the last owner cannot be removed or demoted")
 
 
+def _check_password_policy(password: str, user: User) -> None:
+    problem = passwords.policy_problem(password, username=user.username)
+    if problem is not None:
+        raise InvalidInputError(problem)
+
+
 def _normalize_username(username: str) -> str:
     normalized = username.lower()
     if not USERNAME.fullmatch(normalized):
@@ -264,7 +354,7 @@ async def _conflicts_as_errors(conn: Conn) -> AsyncIterator[None]:
 async def _audit(
     conn: Conn,
     action: str,
-    actor_id: uuid.UUID,
+    actor_id: uuid.UUID | None,
     target_type: str,
     target_id: uuid.UUID,
     details: dict[str, str] | None = None,

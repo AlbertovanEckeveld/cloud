@@ -95,6 +95,7 @@ make dev        # start de app lokaal op 127.0.0.1:8000 (leest .env)
 make test       # pytest
 make check      # ruff + mypy --strict + pytest + bandit + pip-audit
 make migrate    # voert migrations/*.sql uit op DATABASE_URL
+make create-admin  # eerste platformbeheerder op een nieuwe installatie
 ```
 
 ## Stack
@@ -121,6 +122,7 @@ src/cloud/
     routes.py  # alleen HTTP: parsen, valideren, response
     service.py # businesslogica, zonder HTTP of SQL
     repo.py    # alleen SQL
+    models.py  # dataclasses en enums die service en repo delen; geen logica
 ```
 
 - `core` importeert nooit uit `modules`.
