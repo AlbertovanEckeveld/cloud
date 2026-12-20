@@ -6,10 +6,15 @@ transaction. Input is validated here too, so callers other than HTTP routes
 (such as an admin command) get the same checks.
 """
 
+import hashlib
 import re
+import secrets
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import timedelta
+from ipaddress import IPv4Address, IPv6Address
 
 from psycopg import AsyncConnection
 from psycopg.errors import UniqueViolation
@@ -28,6 +33,13 @@ SLUG = re.compile(r"[a-z0-9][a-z0-9-]{1,39}", re.ASCII)
 EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 MAX_EMAIL_LENGTH = 254
 MAX_NAME_LENGTH = 100
+
+SESSION_LIFETIME = timedelta(days=30)  # absolute: then log in again
+SESSION_IDLE_TIMEOUT = timedelta(hours=24)
+# last_seen_at is refreshed at most this often: not one write per request.
+SESSION_TOUCH_INTERVAL = timedelta(minutes=5)
+MAX_TOKEN_LENGTH = 100
+MAX_USER_AGENT_LENGTH = 200
 
 # Unique constraint name -> the field to name in the ConflictError message.
 UNIQUE_FIELDS = {
@@ -144,13 +156,25 @@ async def set_password(
         raise InvalidInputError("user does not exist")
     _check_password_policy(password, user)
     await repo.set_password_hash(conn, user.id, await passwords.hash_password(password))
+    # A reset usually means the account may be in the wrong hands: end every
+    # session, wherever it is.
+    await repo.revoke_user_sessions(conn, user.id)
     await _audit(conn, "identity.password_set", actor_id, "user", user.id)
 
 
 async def change_password(
-    conn: Conn, user_id: uuid.UUID, *, current: str, new: str
+    conn: Conn,
+    user_id: uuid.UUID,
+    *,
+    current: str,
+    new: str,
+    keep_session: str | None = None,
 ) -> None:
-    """A user changes their own password; the current one is required."""
+    """A user changes their own password; the current one is required.
+
+    Every other session of the user ends; `keep_session` (the one making the
+    change) stays logged in.
+    """
     user = await repo.get_user(conn, user_id)
     if user is None or user.status is not Status.ACTIVE:
         raise NotAllowedError("not allowed")
@@ -159,6 +183,8 @@ async def change_password(
         raise NotAllowedError("current password is wrong")
     _check_password_policy(new, user)
     await repo.set_password_hash(conn, user.id, await passwords.hash_password(new))
+    keep = None if keep_session is None else _hash_token(keep_session)
+    await repo.revoke_user_sessions(conn, user.id, keep_token_hash=keep)
     await _audit(conn, "identity.password_changed", user.id, "user", user.id)
 
 
@@ -186,6 +212,94 @@ async def verify_password(conn: Conn, username: str, password: str) -> User | No
             conn, user.id, await passwords.hash_password(password)
         )
     return user
+
+
+# --- sessions -----------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class LoginResult:
+    user: User
+    token: str  # for the cookie only: never log or store it
+
+
+async def login(
+    conn: Conn,
+    username: str,
+    password: str,
+    *,
+    ip: IPv4Address | IPv6Address | None,
+    user_agent: str,
+    previous_token: str | None = None,
+) -> LoginResult | None:
+    """Check the password and start a new session; None if login fails.
+
+    Always a new session, and `previous_token` (a session the browser had
+    before) is revoked: a session id known before login, for example one
+    planted by an attacker, never becomes a logged-in session (fixation).
+    """
+    user = await verify_password(conn, username, password)
+    if user is None:
+        await _audit_failed_login(conn, username, ip)
+        return None
+    if previous_token is not None:
+        await repo.revoke_session(conn, _hash_token(previous_token))
+    token = secrets.token_urlsafe(32)
+    await repo.insert_session(
+        conn,
+        user.id,
+        _hash_token(token),
+        ip,
+        user_agent[:MAX_USER_AGENT_LENGTH],
+        SESSION_LIFETIME,
+    )
+    await _audit(conn, "identity.login", user.id, "user", user.id, ip=ip)
+    return LoginResult(user=user, token=token)
+
+
+async def resolve_session(conn: Conn, token: str) -> User | None:
+    """The user a session token belongs to, if the session is still valid."""
+    if not token or len(token) > MAX_TOKEN_LENGTH:
+        return None
+    found = await repo.find_active_session(
+        conn, _hash_token(token), SESSION_IDLE_TIMEOUT
+    )
+    if found is None:
+        return None
+    session_id, user_id, idle_for = found
+    if idle_for > SESSION_TOUCH_INTERVAL:
+        await repo.touch_session(conn, session_id)
+    return await repo.get_user(conn, user_id)
+
+
+async def logout(conn: Conn, token: str) -> None:
+    if not token or len(token) > MAX_TOKEN_LENGTH:
+        return
+    user_id = await repo.revoke_session(conn, _hash_token(token))
+    if user_id is not None:
+        await _audit(conn, "identity.logout", user_id, "user", user_id)
+
+
+def _hash_token(token: str) -> bytes:
+    # A plain SHA-256 is enough: the token is 256 random bits, so unlike a
+    # password there is nothing to guess and no need for a slow hash.
+    return hashlib.sha256(token.encode()).digest()
+
+
+async def _audit_failed_login(
+    conn: Conn, username: str, ip: IPv4Address | IPv6Address | None
+) -> None:
+    # Name the account only if it exists. The typed username itself is never
+    # stored: people sometimes type their password into that field.
+    known = await repo.get_user_by_username(conn, username.lower()[:MAX_TOKEN_LENGTH])
+    event = AuditEvent(
+        action="identity.login_failed",
+        outcome=Outcome.FAILURE,
+        target_type=None if known is None else "user",
+        target_id=None if known is None else str(known.id),
+        ip=ip,
+    )
+    await record(conn, event)
 
 
 # --- memberships (organization owners and admins) -------------------------
@@ -358,6 +472,8 @@ async def _audit(
     target_type: str,
     target_id: uuid.UUID,
     details: dict[str, str] | None = None,
+    *,
+    ip: IPv4Address | IPv6Address | None = None,
 ) -> None:
     event = AuditEvent(
         action=action,
@@ -365,6 +481,7 @@ async def _audit(
         actor_id=actor_id,
         target_type=target_type,
         target_id=str(target_id),
+        ip=ip,
         details=details or {},
     )
     await record(conn, event)

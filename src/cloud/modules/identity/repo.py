@@ -1,6 +1,8 @@
 """Identity SQL only: no rules, no authorization (that is service.py)."""
 
 import uuid
+from datetime import timedelta
+from ipaddress import IPv4Address, IPv6Address
 
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
@@ -148,4 +150,69 @@ async def delete_membership(
         "DELETE FROM organization_memberships"
         " WHERE organization_id = %s AND user_id = %s",
         [organization_id, user_id],
+    )
+
+
+async def insert_session(
+    conn: Conn,
+    user_id: uuid.UUID,
+    token_hash: bytes,
+    ip: IPv4Address | IPv6Address | None,
+    user_agent: str,
+    lifetime: timedelta,
+) -> None:
+    await conn.execute(
+        "INSERT INTO sessions (id, user_id, token_hash, ip, user_agent,"
+        " last_seen_at, expires_at, created_at, updated_at)"
+        " VALUES (%s, %s, %s, %s, %s, now(), now() + %s, now(), now())",
+        [uuid.uuid7(), user_id, token_hash, ip, user_agent, lifetime],
+    )
+
+
+async def find_active_session(
+    conn: Conn, token_hash: bytes, idle_timeout: timedelta
+) -> tuple[uuid.UUID, uuid.UUID, timedelta] | None:
+    """(session id, user id, time since last use) of a usable session.
+
+    Usable: not revoked, not past its absolute lifetime, not idle too long,
+    and its user is active.
+    """
+    cursor = await conn.execute(
+        "SELECT s.id, s.user_id, now() - s.last_seen_at FROM sessions s"
+        " JOIN users u ON u.id = s.user_id"
+        " WHERE s.token_hash = %s AND s.revoked_at IS NULL"
+        " AND s.expires_at > now() AND s.last_seen_at > now() - %s"
+        " AND u.status = 'active'",
+        [token_hash, idle_timeout],
+    )
+    row = await cursor.fetchone()
+    return None if row is None else (row[0], row[1], row[2])
+
+
+async def touch_session(conn: Conn, session_id: uuid.UUID) -> None:
+    await conn.execute(
+        "UPDATE sessions SET last_seen_at = now() WHERE id = %s", [session_id]
+    )
+
+
+async def revoke_session(conn: Conn, token_hash: bytes) -> uuid.UUID | None:
+    """Revoke one session; returns its user id, or None if there was none."""
+    cursor = await conn.execute(
+        "UPDATE sessions SET revoked_at = now()"
+        " WHERE token_hash = %s AND revoked_at IS NULL RETURNING user_id",
+        [token_hash],
+    )
+    row = await cursor.fetchone()
+    return None if row is None else row[0]
+
+
+async def revoke_user_sessions(
+    conn: Conn, user_id: uuid.UUID, keep_token_hash: bytes | None = None
+) -> None:
+    # IS DISTINCT FROM: with keep_token_hash NULL, every session matches.
+    await conn.execute(
+        "UPDATE sessions SET revoked_at = now()"
+        " WHERE user_id = %s AND revoked_at IS NULL"
+        " AND token_hash IS DISTINCT FROM %s",
+        [user_id, keep_token_hash],
     )
