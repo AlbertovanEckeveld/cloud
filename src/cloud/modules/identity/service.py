@@ -1,0 +1,280 @@
+"""Identity rules: who may create users and organizations, and manage members.
+
+Every action checks the actor's rights here, against the database (never a
+role the caller passes in), and records an audit event in the same
+transaction. Input is validated here too, so callers other than HTTP routes
+(such as an admin command) get the same checks.
+"""
+
+import re
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from psycopg import AsyncConnection
+from psycopg.errors import UniqueViolation
+from psycopg.rows import TupleRow
+
+from cloud.core.audit import AuditEvent, Outcome, record
+from cloud.modules.identity import repo
+from cloud.modules.identity.models import Organization, Role, Status, User
+
+type Conn = AsyncConnection[TupleRow]
+
+USERNAME = re.compile(r"[a-z0-9][a-z0-9._-]{2,31}", re.ASCII)
+SLUG = re.compile(r"[a-z0-9][a-z0-9-]{1,39}", re.ASCII)
+# Deliberately loose: without a mail server the address cannot be verified
+# anyway; this only rejects values that are clearly not an address.
+EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+MAX_EMAIL_LENGTH = 254
+MAX_NAME_LENGTH = 100
+
+# Unique constraint name -> the field to name in the ConflictError message.
+UNIQUE_FIELDS = {
+    "users_username_key": "username",
+    "users_email_key": "email",
+    "organizations_slug_key": "slug",
+    "organization_memberships_organization_id_user_id_key": "member",
+}
+
+
+class IdentityError(Exception):
+    """Base class; messages are safe to show to the actor."""
+
+
+class NotAllowedError(IdentityError):
+    pass
+
+
+class InvalidInputError(IdentityError):
+    pass
+
+
+class ConflictError(IdentityError):
+    pass
+
+
+# --- users and organizations (platform admins only) ------------------------
+
+
+async def create_user(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    *,
+    username: str,
+    display_name: str,
+    email: str | None = None,
+    is_platform_admin: bool = False,
+) -> User:
+    await _require_platform_admin(conn, actor_id)
+    user = User(
+        id=uuid.uuid7(),
+        username=_normalize_username(username),
+        display_name=_check_name("display name", display_name),
+        email=None if email is None else _normalize_email(email),
+        status=Status.ACTIVE,
+        is_platform_admin=is_platform_admin,
+    )
+    async with _conflicts_as_errors(conn):
+        await repo.insert_user(conn, user)
+    await _audit(conn, "identity.user_created", actor_id, "user", user.id)
+    return user
+
+
+async def create_organization(
+    conn: Conn, actor_id: uuid.UUID, *, slug: str, name: str, owner_id: uuid.UUID
+) -> Organization:
+    """Created with an owner, so an organization never exists without one."""
+    await _require_platform_admin(conn, actor_id)
+    if not SLUG.fullmatch(slug):
+        raise InvalidInputError(
+            "slug must be 2-40 lowercase letters, digits or hyphens"
+        )
+    organization = Organization(
+        id=uuid.uuid7(), slug=slug, name=_check_name("name", name)
+    )
+    if await repo.get_user(conn, owner_id) is None:
+        raise InvalidInputError("owner does not exist")
+    async with _conflicts_as_errors(conn):
+        await repo.insert_organization(conn, organization)
+        await repo.insert_membership(conn, organization.id, owner_id, Role.OWNER)
+    await _audit(
+        conn, "identity.organization_created", actor_id, "organization", organization.id
+    )
+    return organization
+
+
+# --- memberships (organization owners and admins) -------------------------
+
+
+async def add_member(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    user_id: uuid.UUID,
+    role: Role,
+) -> None:
+    actor_role = await _lock_and_get_actor_role(conn, actor_id, organization_id)
+    if actor_role is Role.MEMBER:
+        raise NotAllowedError("not allowed")
+    if role is Role.OWNER and actor_role is not Role.OWNER:
+        raise NotAllowedError("only an owner can add an owner")
+    if await repo.get_user(conn, user_id) is None:
+        raise InvalidInputError("user does not exist")
+    async with _conflicts_as_errors(conn):
+        await repo.insert_membership(conn, organization_id, user_id, role)
+    await _audit(
+        conn, "identity.member_added", actor_id, "user", user_id, {"role": role.value}
+    )
+
+
+async def change_role(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    user_id: uuid.UUID,
+    role: Role,
+) -> None:
+    actor_role = await _lock_and_get_actor_role(conn, actor_id, organization_id)
+    current = await _require_member(conn, organization_id, user_id)
+    if actor_role is Role.MEMBER:
+        raise NotAllowedError("not allowed")
+    if Role.OWNER in (current, role) and actor_role is not Role.OWNER:
+        raise NotAllowedError("only an owner can change an owner")
+    if current is Role.OWNER and role is not Role.OWNER:
+        await _refuse_last_owner(conn, organization_id)
+    await repo.update_role(conn, organization_id, user_id, role)
+    await _audit(
+        conn,
+        "identity.member_role_changed",
+        actor_id,
+        "user",
+        user_id,
+        {"old_role": current.value, "new_role": role.value},
+    )
+
+
+async def remove_member(
+    conn: Conn, actor_id: uuid.UUID, organization_id: uuid.UUID, user_id: uuid.UUID
+) -> None:
+    """Owners and admins remove others; anyone may leave on their own."""
+    actor_role = await _lock_and_get_actor_role(conn, actor_id, organization_id)
+    current = await _require_member(conn, organization_id, user_id)
+    if actor_id != user_id:
+        if actor_role is Role.MEMBER:
+            raise NotAllowedError("not allowed")
+        if current is Role.OWNER and actor_role is not Role.OWNER:
+            raise NotAllowedError("only an owner can remove an owner")
+    if current is Role.OWNER:
+        await _refuse_last_owner(conn, organization_id)
+    await repo.delete_membership(conn, organization_id, user_id)
+    await _audit(
+        conn,
+        "identity.member_removed",
+        actor_id,
+        "user",
+        user_id,
+        {"role": current.value},
+    )
+
+
+# --- helpers ----------------------------------------------------------------
+
+
+async def _require_platform_admin(conn: Conn, actor_id: uuid.UUID) -> None:
+    actor = await repo.get_user(conn, actor_id)
+    if (
+        actor is None
+        or actor.status is not Status.ACTIVE
+        or not actor.is_platform_admin
+    ):
+        raise NotAllowedError("not allowed")
+
+
+async def _lock_and_get_actor_role(
+    conn: Conn, actor_id: uuid.UUID, organization_id: uuid.UUID
+) -> Role:
+    # Lock first: every check below then sees a membership list that cannot
+    # change until this transaction ends. An unknown organization gives the
+    # same answer as one the actor is not in, so ids cannot be probed.
+    if not await repo.lock_organization(conn, organization_id):
+        raise NotAllowedError("not allowed")
+    actor = await repo.get_user(conn, actor_id)
+    role = await repo.get_role(conn, organization_id, actor_id)
+    if actor is None or actor.status is not Status.ACTIVE or role is None:
+        raise NotAllowedError("not allowed")
+    return role
+
+
+async def _require_member(
+    conn: Conn, organization_id: uuid.UUID, user_id: uuid.UUID
+) -> Role:
+    role = await repo.get_role(conn, organization_id, user_id)
+    if role is None:
+        raise InvalidInputError("user is not a member")
+    return role
+
+
+async def _refuse_last_owner(conn: Conn, organization_id: uuid.UUID) -> None:
+    if await repo.count_owners(conn, organization_id) <= 1:
+        raise NotAllowedError("the last owner cannot be removed or demoted")
+
+
+def _normalize_username(username: str) -> str:
+    normalized = username.lower()
+    if not USERNAME.fullmatch(normalized):
+        raise InvalidInputError(
+            "username must be 3-32 characters: a-z, 0-9, '.', '_' or '-'"
+        )
+    return normalized
+
+
+def _normalize_email(email: str) -> str:
+    normalized = email.lower()
+    if len(normalized) > MAX_EMAIL_LENGTH or not EMAIL.fullmatch(normalized):
+        raise InvalidInputError("email is not a valid address")
+    return normalized
+
+
+def _check_name(label: str, value: str) -> str:
+    # isprintable() rejects newlines and control characters, which have no
+    # place in a name and could disturb logs or pages that show it.
+    if not 1 <= len(value) <= MAX_NAME_LENGTH or not value.isprintable():
+        raise InvalidInputError(
+            f"{label} must be 1-{MAX_NAME_LENGTH} printable characters"
+        )
+    return value
+
+
+@asynccontextmanager
+async def _conflicts_as_errors(conn: Conn) -> AsyncIterator[None]:
+    """Runs the block in a savepoint and turns unique violations into ConflictError.
+
+    The savepoint matters: a failed INSERT would otherwise abort the caller's
+    whole transaction.
+    """
+    try:
+        async with conn.transaction():
+            yield
+    except UniqueViolation as error:
+        field = UNIQUE_FIELDS.get(error.diag.constraint_name or "", "value")
+        raise ConflictError(f"{field} already exists") from None
+
+
+async def _audit(
+    conn: Conn,
+    action: str,
+    actor_id: uuid.UUID,
+    target_type: str,
+    target_id: uuid.UUID,
+    details: dict[str, str] | None = None,
+) -> None:
+    event = AuditEvent(
+        action=action,
+        outcome=Outcome.SUCCESS,
+        actor_id=actor_id,
+        target_type=target_type,
+        target_id=str(target_id),
+        details=details or {},
+    )
+    await record(conn, event)
