@@ -1,5 +1,5 @@
 [project]
-name = "cloud"
+name = "ave-cloud"
 version = "0.1.0"
 description = "Self-hosted private cloud"
 requires-python = ">=3.14"
@@ -13,7 +13,8 @@ package = false
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
-addopts = "--strict-markers"
+# Fails the run when coverage drops below the 85% minimum from CLAUDE.md.
+addopts = "--strict-markers --cov=src --cov-report=term-missing --cov-fail-under=85"
 
 [tool.mypy]
 strict = true
@@ -41,5 +42,6 @@ dev = [
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
     "ruff>=0.17.8",
 ]
