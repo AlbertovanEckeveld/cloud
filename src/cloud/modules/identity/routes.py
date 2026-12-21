@@ -28,6 +28,10 @@ NAVIGATION = (
             ui.NavItem("/organizations", "Organisaties", "building"),
         ),
     ),
+)
+
+# Last in the menu, after every module's pages.
+ADMIN_NAVIGATION = (
     ui.NavGroup(
         "Beheer",
         (

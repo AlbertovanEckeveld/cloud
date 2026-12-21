@@ -26,7 +26,9 @@ wordt nooit stil overschreven.
   `revision`, `deleted_at`, `created_at` en `updated_at`.
   - De trigger `set_sync_columns` zet de revisie en de tijdstempels.
   - De titel is één regel van maximaal 200 tekens. De tekst is maximaal
-    100.000 tekens, en tabs en regeleinden blijven behouden.
+    15.000 tekens (ongeveer 6 A4), en tabs en regeleinden blijven behouden.
+    De database laat tot 100.000 tekens toe, zodat de grens later omhoog
+    kan zonder nieuwe migratie.
   - Stuurtekens worden geweigerd.
   - Een `\r\n` uit een tekstvak wordt opgeslagen als `\n`.
   - De database controleert de maximale lengtes ook zelf.
@@ -49,8 +51,16 @@ wordt nooit stil overschreven.
 
 ## Gevolgen
 
-- De app weigert nu elk request boven 64 KB (`MAX_BODY_SIZE` in `app.py`).
-  Een notitie van 100.000 tekens past daar niet in. Hoe de pagina's
-  daarmee omgaan, wordt bij stap 2 besloten.
+- **De grens van 64 KB per request (`MAX_BODY_SIZE`) blijft voor de hele
+  app.** Het formulier is daarom `multipart/form-data`. Zo gaat de tekst
+  als UTF-8 mee, in plaats van als `%C3%A9` (zes bytes voor een `é`).
+  15.000 tekens van elk vier bytes passen dan nog onder 64 KB.
+  - Gekozen boven een hogere grens per route of voor de hele app: geen
+    extra code, en inloggen en de rest blijven even streng.
+- **Gedeelde HTTP-helpers staan in `core/web.py`** (`checked_form`, `page`).
+  Notes importeert niets uit identity. Identity heeft nog eigen kopieën in
+  `identity/web.py`; die omzetten is een losse opruimstap.
+- **Het menu** bestaat uit de modules op volgorde. Daarna komt
+  `ADMIN_NAVIGATION` van identity, zodat Beheer altijd onderaan staat.
 - Notities staan onversleuteld in PostgreSQL, net als de rest van de data.
   Versleuteling at rest is nog een open keuze voor de infrastructuur.

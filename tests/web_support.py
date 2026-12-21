@@ -1,6 +1,7 @@
 """A minimal browser for tests that drive the real app over ASGI."""
 
 import re
+import secrets
 from collections.abc import Mapping, Sequence
 from http.cookies import SimpleCookie
 from urllib.parse import urlencode
@@ -36,6 +37,25 @@ class Client:
             (b"content-type", b"application/x-www-form-urlencoded"),
             (b"content-length", str(len(body)).encode()),
             *(extra_headers if extra_headers is not None else [(b"origin", ORIGIN)]),
+        ]
+        return await self._send("POST", path, body, headers)
+
+    async def post_multipart(
+        self, path: str, fields: Mapping[str, str] | Sequence[tuple[str, str]]
+    ) -> Response:
+        """As a browser sends a form with enctype="multipart/form-data"."""
+        boundary = secrets.token_hex(16)
+        items = fields.items() if isinstance(fields, Mapping) else fields
+        parts = [
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n'
+            f"\r\n{value}\r\n"
+            for name, value in items
+        ]
+        body = ("".join(parts) + f"--{boundary}--\r\n").encode()
+        headers = [
+            (b"content-type", f"multipart/form-data; boundary={boundary}".encode()),
+            (b"content-length", str(len(body)).encode()),
+            (b"origin", ORIGIN),
         ]
         return await self._send("POST", path, body, headers)
 

@@ -429,3 +429,24 @@ fieldset label input {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* --- Long plain text: writing it and reading it -------------------------------- */
+
+.text-editor {
+  max-width: none;
+  min-height: 50vh;
+  line-height: var(--line-height);
+  resize: vertical;
+}
+
+/* Text as typed: line breaks and spaces kept, long words wrapped. */
+.text-view {
+  margin: 0;
+  padding: var(--space-md);
+  background: var(--surface-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  font-family: var(--font-sans);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

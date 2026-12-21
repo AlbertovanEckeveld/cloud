@@ -19,7 +19,9 @@ from cloud.modules.notes.models import Note, NoteSummary
 type Conn = AsyncConnection[TupleRow]
 
 MAX_TITLE_LENGTH = 200
-MAX_BODY_LENGTH = 100_000
+# 15000 characters of up to 4 bytes still fit the app's 64 KB request limit
+# in a multipart form (ADR-0006); the database allows up to 100000.
+MAX_BODY_LENGTH = 15_000
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 100
 

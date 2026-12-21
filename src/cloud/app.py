@@ -32,6 +32,7 @@ from cloud.modules.identity.accounts import service as accounts_service
 from cloud.modules.identity.mfa import service as mfa_service
 from cloud.modules.identity.oidc import routes as oidc_routes
 from cloud.modules.identity.oidc import signing_keys
+from cloud.modules.notes import routes as notes_routes
 
 # Forms here are small; anything larger is refused (413) before it is parsed.
 # Uploads (drive, photos) will get their own limit on their own routes.
@@ -98,7 +99,11 @@ def create_app(config: Config) -> Starlette:
                 "public_origin": config.public_origin,
                 "signing_keys": keys,
                 # The menu: each module's part, in this order.
-                "navigation": identity_routes.NAVIGATION,
+                "navigation": (
+                    *identity_routes.NAVIGATION,
+                    *notes_routes.NAVIGATION,
+                    *identity_routes.ADMIN_NAVIGATION,
+                ),
                 "account_menu": identity_routes.ACCOUNT_MENU,
             }
         finally:
@@ -114,6 +119,7 @@ def create_app(config: Config) -> Starlette:
         Mount(ui.STATIC_PREFIX, app=StaticFiles(directory=ui.STATIC_DIR)),
         *identity_routes.routes,
         *oidc_routes.routes,
+        *notes_routes.routes,
     ]
     return Starlette(
         debug=config.debug,
