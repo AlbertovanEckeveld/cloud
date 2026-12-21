@@ -77,11 +77,11 @@ wordt nooit stil overschreven.
   de pagina. Op een smal scherm staat de boom onder de pagina.
   - De boom gebruikt `<details>`: mappen gaan open en dicht zonder script,
     dus de CSP hoeft niet te veranderen.
-  - `/notes/<id>` toont de notitie opgemaakt; bewerken gebeurt op
-    `/notes/<id>/edit`. Mappen hebben een eigen pagina,
-    `/notes/folders/<id>`, met hernoemen, verplaatsen en verwijderen.
-  - Bewerken en verplaatsen in één formulier gebeuren in één transactie:
-    mislukt het verplaatsen, dan wordt ook de bewerking teruggedraaid.
+  - `/notes/<id>` is de editor, die zelf opslaat (N2a, ADR-0007);
+    `?view=read` toont de notitie opgemaakt. Mappen hebben een eigen
+    pagina, `/notes/folders/<id>`; die gaat in N2b op in de boom.
+  - Bewerken en verplaatsen gebeuren in één transactie: mislukt het
+    verplaatsen, dan wordt ook de bewerking teruggedraaid.
 - **Elke schrijvende functie in de service opent zelf een transactie.** Een
   `conn.transaction()` is alleen een savepoint als er al een transactie
   loopt. Op een verbinding zonder transactie start hij er zelf een en

@@ -11,6 +11,7 @@ from psycopg.rows import TupleRow
 from cloud.modules.identity.models import User
 from cloud.modules.notes import service
 from cloud.modules.notes.errors import (
+    FolderNotFoundError,
     InvalidNoteError,
     NoteConflictError,
     NoteNotFoundError,
@@ -372,3 +373,43 @@ async def test_search_is_paged(db: Conn, alice: User) -> None:
     rest = await service.search_notes(db, alice.id, "appel", limit=2, offset=2)
 
     assert (len(first), len(rest)) == (2, 1)
+
+
+# --- a new note without a title ----------------------------------------------------
+
+
+async def test_a_new_note_gets_the_first_free_name(db: Conn, alice: User) -> None:
+    first = await service.create_untitled_note(db, alice.id)
+    second = await service.create_untitled_note(db, alice.id)
+    await service.delete_note(db, alice.id, first.id, base_revision=first.revision)
+    third = await service.create_untitled_note(db, alice.id)
+
+    assert (first.title, second.title, third.title) == (
+        "Naamloos",
+        "Naamloos 2",
+        "Naamloos",
+    )
+    assert second.body == ""
+
+
+async def test_a_new_note_counts_per_folder_and_ignores_case(
+    db: Conn, alice: User, bob: User
+) -> None:
+    folder = await service.create_folder(db, alice.id, name="Werk")
+    await service.create_note(db, alice.id, title="naamloos", body="")
+    await service.create_untitled_note(db, bob.id)
+
+    top = await service.create_untitled_note(db, alice.id)
+    inside = await service.create_untitled_note(db, alice.id, folder_id=folder.id)
+
+    assert top.title == "Naamloos 2"
+    assert (inside.title, inside.folder_id) == ("Naamloos", folder.id)
+
+
+async def test_a_new_note_only_goes_in_ones_own_folder(
+    db: Conn, alice: User, bob: User
+) -> None:
+    folder = await service.create_folder(db, bob.id, name="Van Bob")
+
+    with pytest.raises(FolderNotFoundError):
+        await service.create_untitled_note(db, alice.id, folder_id=folder.id)

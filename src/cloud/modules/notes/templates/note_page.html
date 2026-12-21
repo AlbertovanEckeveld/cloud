@@ -1,0 +1,52 @@
+{#- One page per note. Without a script the editor is a plain form; with
+    static/notes/editor.js it is CodeMirror, saving by itself. -#}
+{% extends "notes_layout.html" %}
+{% from "_components.html" import alert %}
+{% from "_icon.html" import icon %}
+{% from "_path.html" import path, folder_select %}
+{% block title %}{{ note.title }}{% endblock %}
+{% block head %}
+  {% if not reading %}<script type="module" src="/static/notes/editor.js"></script>{% endif %}
+{% endblock %}
+{% block pane %}
+  {{ path(chain) }}
+  {% if error %}{% call alert("error") %}{{ error }}{% endcall %}{% endif %}
+  {% if saved %}{% call alert("success") %}Opgeslagen.{% endcall %}{% endif %}
+  {% if reading %}
+    <header class="page-header page-header-actions">
+      <h1>{{ note.title }}</h1>
+      <a class="button button-secondary" href="/notes/{{ note.id }}">{{ icon("pencil") }}<span>Bewerken</span></a>
+    </header>
+    {#- Rendered on the server without raw HTML or unsafe links (markdown.py). -#}
+    <article class="markdown">{{ html }}</article>
+    <p class="item-meta">Gewijzigd {{ note.updated_at.strftime("%d-%m-%Y %H:%M") }}</p>
+  {% else %}
+    {#- multipart: the text is sent as is, so a full note fits the request limit. -#}
+    <form class="note-editor" id="note-form" method="post" action="/notes/{{ note.id }}"
+          enctype="multipart/form-data">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="revision" value="{{ revision }}">
+      <div class="note-toolbar">
+        <p class="save-status" id="save-status" role="status"></p>
+        <a class="button button-secondary" href="/notes/{{ note.id }}?view=read">Lezen</a>
+        <button class="icon-button" type="button" popovertarget="note-menu"
+                aria-label="Meer acties">{{ icon("ellipsis") }}</button>
+      </div>
+      <label class="visually-hidden" for="title">Titel</label>
+      <input class="title-input" id="title" name="title" value="{{ title }}"
+             maxlength="{{ max_title }}" required autocomplete="off" spellcheck="false">
+      <label class="visually-hidden" for="body">Tekst, in Markdown</label>
+      <textarea class="text-editor" id="body" name="body" rows="20" maxlength="{{ max_body }}">{{ body }}</textarea>
+      <div class="code-editor" id="editor" hidden></div>
+      <p class="actions" id="save-button"><button type="submit">Opslaan</button></p>
+    </form>
+    <div class="note-menu" id="note-menu" popover>
+      <p>{{ folder_select("folder_id", "folder_id", "Map", choices, folder_id, form="note-form") }}</p>
+      <form method="post" action="/notes/{{ note.id }}/delete">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="revision" value="{{ revision }}">
+        <button class="button-danger" type="submit">Notitie verwijderen</button>
+      </form>
+    </div>
+  {% endif %}
+{% endblock %}

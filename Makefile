@@ -42,3 +42,6 @@ audit:  ## known vulnerabilities in the locked dependencies
 	uv run pip-audit
 
 check: lint typecheck test security audit
+
+vendor-codemirror:  ## the notes editor, exactly as tools/codemirror/package-lock.json pins it; review the diff
+	uv run python tools/vendor_codemirror.py

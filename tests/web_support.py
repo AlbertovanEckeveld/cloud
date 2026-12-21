@@ -41,7 +41,10 @@ class Client:
         return await self._send("POST", path, body, headers)
 
     async def post_multipart(
-        self, path: str, fields: Mapping[str, str] | Sequence[tuple[str, str]]
+        self,
+        path: str,
+        fields: Mapping[str, str] | Sequence[tuple[str, str]],
+        extra_headers: list[tuple[bytes, bytes]] | None = None,
     ) -> Response:
         """As a browser sends a form with enctype="multipart/form-data"."""
         boundary = secrets.token_hex(16)
@@ -56,6 +59,7 @@ class Client:
             (b"content-type", f"multipart/form-data; boundary={boundary}".encode()),
             (b"content-length", str(len(body)).encode()),
             (b"origin", ORIGIN),
+            *(extra_headers or []),
         ]
         return await self._send("POST", path, body, headers)
 

@@ -44,6 +44,7 @@ MAX_PAGE_SIZE = 100
 MAX_NOTES = 10_000
 MAX_FOLDERS = 1_000
 MAX_FOLDER_DEPTH = 10
+UNTITLED = "Naamloos"
 
 # Control characters can hide text or act on a terminal that shows it.
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -75,6 +76,28 @@ async def create_note(
             )
         await _audit(conn, "notes.created", owner_id, "note", note.id)
     return note
+
+
+async def create_untitled_note(
+    conn: Conn, owner_id: uuid.UUID, *, folder_id: uuid.UUID | None = None
+) -> Note:
+    """An empty note named "Naamloos", or "Naamloos 2" and so on if taken.
+
+    A new note opens at once, without a form for its name first.
+    """
+    async with conn.transaction():  # see _unique_name
+        if folder_id is not None:
+            await _live_folder(conn, owner_id, folder_id, repo.Lock.SHARE)
+        taken = await repo.titles_in_folder(conn, owner_id, folder_id)
+    # Bounded: at most one free name per note the user can have.
+    for number in range(1, MAX_NOTES + 2):
+        title = UNTITLED if number == 1 else f"{UNTITLED} {number}"
+        if title.lower() not in taken:
+            # Someone (another tab) may take it meanwhile: then the error.
+            return await create_note(
+                conn, owner_id, title=title, body="", folder_id=folder_id
+            )
+    raise LimitReachedError
 
 
 async def get_note(conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID) -> Note:

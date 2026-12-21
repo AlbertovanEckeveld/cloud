@@ -104,6 +104,18 @@ async def count_notes(conn: Conn, owner_id: uuid.UUID) -> int:
     return 0 if row is None else int(row[0])
 
 
+async def titles_in_folder(
+    conn: Conn, owner_id: uuid.UUID, folder_id: uuid.UUID | None
+) -> set[str]:
+    """The live titles in one folder (None: the top), in lower case."""
+    cursor = await conn.execute(
+        "SELECT lower(title) FROM notes WHERE owner_id = %s"
+        " AND folder_id IS NOT DISTINCT FROM %s AND deleted_at IS NULL",
+        [owner_id, folder_id],
+    )
+    return {r[0] for r in await cursor.fetchall()}
+
+
 async def list_notes(
     conn: Conn, owner_id: uuid.UUID, *, limit: int, offset: int
 ) -> list[NoteSummary]:

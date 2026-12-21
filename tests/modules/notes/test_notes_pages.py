@@ -55,7 +55,7 @@ async def new_folder(
 async def new_note(
     client: Client, title: str, body: str = "", folder: uuid.UUID | None = None
 ) -> uuid.UUID:
-    token = await csrf_from(await client.get("/notes/new"))
+    token = await csrf_from(await client.get("/notes"))
     fields = {
         "csrf_token": token,
         "title": title,
@@ -90,12 +90,13 @@ async def test_a_note_is_shown_as_markdown(client: Client, username: str) -> Non
     await client.login(username)
     note = await new_note(client, "Lijst", "## Vandaag\n\n- [ ] melk\n\n[[Weekmenu]]")
 
-    page = await client.get(f"/notes/{note}")
+    page = await client.get(f"/notes/{note}?view=read")
 
     assert page.status == 200
     assert b"<h2>Vandaag</h2>" in page.body
     assert b'type="checkbox"' in page.body
-    assert f'href="/notes/{note}/edit"'.encode() in page.body
+    assert b"<textarea" not in page.body
+    assert f'href="/notes/{note}"'.encode() in page.body  # back to editing
     assert page.headers["cache-control"] == "no-store"
 
 
@@ -105,7 +106,7 @@ async def test_the_reading_view_runs_no_script(client: Client, username: str) ->
         client, "XSS", "<script>alert(1)</script>\n[x](javascript:alert(1))"
     )
 
-    page = await client.get(f"/notes/{note}")
+    page = await client.get(f"/notes/{note}?view=read")
 
     assert b"<script>alert(1)" not in page.body
     assert b'href="javascript:' not in page.body
@@ -161,12 +162,15 @@ async def test_a_new_note_goes_in_the_chosen_folder(
 ) -> None:
     await client.login(username)
     work = await new_folder(client, "Werk")
+    token = await csrf_from(await client.get(f"/notes/folders/{work}"))
 
-    form = await client.get(f"/notes/new?folder={work}")
-    note = await new_note(client, "Plan", folder=work)
+    response = await client.post(
+        "/notes/new", {"csrf_token": token, "folder_id": str(work)}
+    )
 
-    assert f'<option value="{work}" selected>'.encode() in form.body
+    note = id_in(response.headers["location"], "/notes/")
     page = await client.get(f"/notes/{note}")
+    assert b'value="Naamloos"' in page.body
     assert f'href="/notes/folders/{work}"'.encode() in page.body  # the path above
 
 
@@ -174,7 +178,7 @@ async def test_the_edit_form_moves_a_note(client: Client, username: str) -> None
     await client.login(username)
     work = await new_folder(client, "Werk")
     note = await new_note(client, "Plan")
-    form = await client.get(f"/notes/{note}/edit")
+    form = await client.get(f"/notes/{note}")
 
     response = await client.post_multipart(
         f"/notes/{note}",
@@ -199,7 +203,7 @@ async def test_a_move_onto_a_taken_title_changes_nothing(
     work = await new_folder(client, "Werk")
     await new_note(client, "Plan", folder=work)
     note = await new_note(client, "plan", "oud")
-    form = await client.get(f"/notes/{note}/edit")
+    form = await client.get(f"/notes/{note}")
 
     response = await client.post_multipart(
         f"/notes/{note}",
@@ -215,7 +219,7 @@ async def test_a_move_onto_a_taken_title_changes_nothing(
     assert response.status == 400
     assert b"Er staat al een notitie met deze titel" in response.body
     assert b">nieuw</textarea>" in response.body  # the user's text is kept
-    assert b">oud</textarea>" in (await client.get(f"/notes/{note}/edit")).body
+    assert b">oud</textarea>" in (await client.get(f"/notes/{note}")).body
 
 
 @pytest.mark.parametrize("folder_id", ["abc", str(uuid.uuid7())])
@@ -223,7 +227,7 @@ async def test_an_unknown_folder_is_refused(
     client: Client, username: str, folder_id: str
 ) -> None:
     await client.login(username)
-    token = await csrf_from(await client.get("/notes/new"))
+    token = await csrf_from(await client.get("/notes"))
 
     response = await client.post_multipart(
         "/notes",
@@ -235,7 +239,7 @@ async def test_an_unknown_folder_is_refused(
 
 async def test_a_title_with_a_slash_is_explained(client: Client, username: str) -> None:
     await client.login(username)
-    token = await csrf_from(await client.get("/notes/new"))
+    token = await csrf_from(await client.get("/notes"))
 
     response = await client.post_multipart(
         "/notes", {"csrf_token": token, "title": "a/b", "body": "", "folder_id": ""}
@@ -259,7 +263,7 @@ async def test_a_folder_page_lists_its_contents(client: Client, username: str) -
     assert page.status == 200
     assert f'href="/notes/folders/{sub}"'.encode() in page.body
     assert f'href="/notes/{note}"'.encode() in page.body
-    assert f'href="/notes/new?folder={work}"'.encode() in page.body
+    assert f'name="folder_id" value="{work}"'.encode() in page.body
 
 
 async def test_a_folder_name_is_unique(client: Client, username: str) -> None:
@@ -366,7 +370,7 @@ async def test_someone_elses_folder_does_not_exist(
         )
         assert response.status == 404, action
     note = await new_note(other, "Van ander")
-    form = await other.get(f"/notes/{note}/edit")
+    form = await other.get(f"/notes/{note}")
     moved = await other.post_multipart(
         f"/notes/{note}",
         {

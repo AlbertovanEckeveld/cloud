@@ -14,7 +14,11 @@
   {% endif %}
   <header class="page-header page-header-actions">
     <h1>{{ node.folder.name }}</h1>
-    <a class="button" href="/notes/new?folder={{ node.folder.id }}">{{ icon("file-plus") }}<span>Nieuwe notitie hier</span></a>
+    <form method="post" action="/notes/new">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="folder_id" value="{{ node.folder.id }}">
+      <button type="submit">{{ icon("file-plus") }}<span>Nieuwe notitie hier</span></button>
+    </form>
     <a class="button button-secondary" href="/notes/folders/new?parent={{ node.folder.id }}">{{ icon("folder-plus") }}<span>Nieuwe submap</span></a>
   </header>
   {% if node.folders or node.notes %}

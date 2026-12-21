@@ -15,10 +15,14 @@
         <input id="q" type="search" name="q" value="{{ query }}" maxlength="{{ max_query }}"
                placeholder="Zoeken in notities">
       </form>
-      <p class="tree-actions">
-        <a class="button" href="/notes/new">{{ icon("file-plus") }}<span>Nieuwe notitie</span></a>
+      <div class="tree-actions">
+        {#- A form, not a link: it makes the note, then opens it. -#}
+        <form method="post" action="/notes/new">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit">{{ icon("file-plus") }}<span>Nieuwe notitie</span></button>
+        </form>
         <a class="button button-secondary" href="/notes/folders/new">{{ icon("folder-plus") }}<span>Nieuwe map</span></a>
-      </p>
+      </div>
       <nav class="tree" aria-label="Mappen en notities">
         {% if tree.folders or tree.notes %}
           {{ branch(tree.folders, tree.notes, opened, current) }}
