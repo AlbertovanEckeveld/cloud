@@ -13,7 +13,10 @@ eigen site toe, en niets inline (ADR-0004).
 
 - **CodeMirror 6** (MIT), van dezelfde maker als de Markdown-parser
   `@lezer/markdown`. Obsidian gebruikt het zelf ook.
-  - 13 npm-pakketten, samen ongeveer 1,2 MB (270 KB gezipt).
+  - 14 npm-pakketten, samen ongeveer 1,3 MB (290 KB gezipt).
+  - `@codemirror/autocomplete` (N3b, MIT, 90 KB, 23 KB gezipt) voor de
+    lijst na `[[`. Geen nieuwe pakketten eronder: het gebruikt alleen wat er
+    al was.
   - `@codemirror/lang-markdown` niet: dat trekt HTML-, CSS-, JavaScript- en
     autocomplete-pakketten mee. Een wrapper van één regel rond
     `@lezer/markdown` volstaat (`editor.js`).

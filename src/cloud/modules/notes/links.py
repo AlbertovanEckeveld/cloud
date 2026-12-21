@@ -20,6 +20,7 @@ from cloud.modules.notes.models import FolderNode, NoteSummary, Tree
 
 MAX_TARGET_LENGTH = 400  # as note_links allows; longer is no link
 MAX_LINKS = 500  # a bound on what one save stores
+MAX_WRITTEN_LENGTH = 1000  # what is between [[ and ]], alias included
 
 # A heading (#Kop) or block (^blok) inside the note still names the note.
 _ANCHOR = re.compile(r"[#^]")
@@ -49,6 +50,11 @@ def normalize(target: str) -> str | None:
         return None
     key = "/".join(parts).lower()
     return key if len(key) <= MAX_TARGET_LENGTH else None
+
+
+def title_of(target: str) -> str:
+    """The title a missing note gets: the last part, as written."""
+    return _ANCHOR.split(target, maxsplit=1)[0].split("/")[-1].strip()
 
 
 class Resolver:

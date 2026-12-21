@@ -89,7 +89,7 @@ def _wikilink(state: StateInline, silent: bool) -> bool:
             "key": key,
             "text": (alias or "").strip() or written.strip(),
             # The title a missing note gets: the last part, as written.
-            "title": re.split(r"[#^]", written, maxsplit=1)[0].split("/")[-1].strip(),
+            "title": links.title_of(written),
         }
     state.pos = found.end()
     return True
