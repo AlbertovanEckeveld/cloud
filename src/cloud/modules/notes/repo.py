@@ -1,0 +1,284 @@
+"""SQL for notes and their folders; no rules.
+
+Every query names the owner as well as the id, and skips deleted rows:
+even a service bug cannot reach someone else's note (defense in depth).
+"""
+
+import uuid
+from enum import StrEnum
+
+from psycopg import AsyncConnection
+from psycopg.rows import TupleRow
+
+from cloud.modules.notes.models import Folder, Note, NoteSummary
+
+type Conn = AsyncConnection[TupleRow]
+
+
+class Lock(StrEnum):
+    NONE = "none"
+    SHARE = "share"  # nobody may delete it meanwhile
+    UPDATE = "update"  # nobody may change it meanwhile
+
+
+# One complete query per lock: no SQL is ever put together from parts.
+_GET_FOLDER = {
+    Lock.NONE: "SELECT id, parent_id, name, revision FROM note_folders"
+    " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL",
+    Lock.SHARE: "SELECT id, parent_id, name, revision FROM note_folders"
+    " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL FOR SHARE",
+    Lock.UPDATE: "SELECT id, parent_id, name, revision FROM note_folders"
+    " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL FOR UPDATE",
+}
+_ALL_FOLDERS = {
+    Lock.NONE: "SELECT id, parent_id, name, revision FROM note_folders"
+    " WHERE owner_id = %s AND deleted_at IS NULL ORDER BY lower(name), id",
+    Lock.SHARE: "SELECT id, parent_id, name, revision FROM note_folders"
+    " WHERE owner_id = %s AND deleted_at IS NULL ORDER BY lower(name), id"
+    " FOR SHARE",
+    Lock.UPDATE: "SELECT id, parent_id, name, revision FROM note_folders"
+    " WHERE owner_id = %s AND deleted_at IS NULL ORDER BY lower(name), id"
+    " FOR UPDATE",
+}
+
+
+def _note(row: TupleRow) -> Note:
+    return Note(
+        id=row[0],
+        folder_id=row[1],
+        title=row[2],
+        body=row[3],
+        revision=row[4],
+        updated_at=row[5],
+    )
+
+
+def _summary(row: TupleRow) -> NoteSummary:
+    return NoteSummary(id=row[0], folder_id=row[1], title=row[2], updated_at=row[3])
+
+
+def _folder(row: TupleRow) -> Folder:
+    return Folder(id=row[0], parent_id=row[1], name=row[2], revision=row[3])
+
+
+# --- notes -----------------------------------------------------------------------
+
+
+async def insert_note(
+    conn: Conn,
+    note_id: uuid.UUID,
+    owner_id: uuid.UUID,
+    folder_id: uuid.UUID | None,
+    title: str,
+    body: str,
+) -> Note:
+    # revision and the timestamps come from the sync trigger.
+    cursor = await conn.execute(
+        "INSERT INTO notes (id, owner_id, folder_id, title, body, created_at,"
+        " updated_at) VALUES (%s, %s, %s, %s, %s, now(), now())"
+        " RETURNING id, folder_id, title, body, revision, updated_at",
+        [note_id, owner_id, folder_id, title, body],
+    )
+    row = await cursor.fetchone()
+    if row is None:
+        raise RuntimeError("INSERT ... RETURNING returned no row")
+    return _note(row)
+
+
+async def get_note(conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID) -> Note | None:
+    cursor = await conn.execute(
+        "SELECT id, folder_id, title, body, revision, updated_at FROM notes"
+        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL",
+        [note_id, owner_id],
+    )
+    row = await cursor.fetchone()
+    return None if row is None else _note(row)
+
+
+async def count_notes(conn: Conn, owner_id: uuid.UUID) -> int:
+    cursor = await conn.execute(
+        "SELECT count(*) FROM notes WHERE owner_id = %s AND deleted_at IS NULL",
+        [owner_id],
+    )
+    row = await cursor.fetchone()
+    return 0 if row is None else int(row[0])
+
+
+async def list_notes(
+    conn: Conn, owner_id: uuid.UUID, *, limit: int, offset: int
+) -> list[NoteSummary]:
+    # By revision: it rises with every change, also within one transaction.
+    cursor = await conn.execute(
+        "SELECT id, folder_id, title, updated_at FROM notes"
+        " WHERE owner_id = %s AND deleted_at IS NULL"
+        " ORDER BY revision DESC LIMIT %s OFFSET %s",
+        [owner_id, limit, offset],
+    )
+    return [_summary(r) for r in await cursor.fetchall()]
+
+
+async def all_notes(conn: Conn, owner_id: uuid.UUID) -> list[NoteSummary]:
+    """Every live note, by title: for the tree."""
+    cursor = await conn.execute(
+        "SELECT id, folder_id, title, updated_at FROM notes"
+        " WHERE owner_id = %s AND deleted_at IS NULL ORDER BY lower(title), id",
+        [owner_id],
+    )
+    return [_summary(r) for r in await cursor.fetchall()]
+
+
+async def search_notes(
+    conn: Conn, owner_id: uuid.UUID, query: str, *, limit: int, offset: int
+) -> list[NoteSummary]:
+    # websearch_to_tsquery accepts anything a person types ("a b" -c) and
+    # never fails on syntax; the query is a parameter like any other.
+    cursor = await conn.execute(
+        "SELECT id, folder_id, title, updated_at"
+        " FROM notes, websearch_to_tsquery('dutch', %s) AS query"
+        " WHERE owner_id = %s AND deleted_at IS NULL AND search @@ query"
+        " ORDER BY ts_rank(search, query) DESC, revision DESC"
+        " LIMIT %s OFFSET %s",
+        [query, owner_id, limit, offset],
+    )
+    return [_summary(r) for r in await cursor.fetchall()]
+
+
+async def update_note(
+    conn: Conn,
+    owner_id: uuid.UUID,
+    note_id: uuid.UUID,
+    base_revision: int,
+    title: str,
+    body: str,
+) -> Note | None:
+    """None when the note is missing, someone else's, deleted, or changed
+    since `base_revision`: the service tells these apart."""
+    cursor = await conn.execute(
+        "UPDATE notes SET title = %s, body = %s"
+        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL AND revision = %s"
+        " RETURNING id, folder_id, title, body, revision, updated_at",
+        [title, body, note_id, owner_id, base_revision],
+    )
+    row = await cursor.fetchone()
+    return None if row is None else _note(row)
+
+
+async def move_note(
+    conn: Conn,
+    owner_id: uuid.UUID,
+    note_id: uuid.UUID,
+    base_revision: int,
+    folder_id: uuid.UUID | None,
+) -> Note | None:
+    cursor = await conn.execute(
+        "UPDATE notes SET folder_id = %s"
+        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL AND revision = %s"
+        " RETURNING id, folder_id, title, body, revision, updated_at",
+        [folder_id, note_id, owner_id, base_revision],
+    )
+    row = await cursor.fetchone()
+    return None if row is None else _note(row)
+
+
+async def delete_note(
+    conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID, base_revision: int
+) -> bool:
+    # A tombstone: the row stays for offline clients, the content goes.
+    cursor = await conn.execute(
+        "UPDATE notes SET title = '', body = '', deleted_at = now()"
+        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL AND revision = %s",
+        [note_id, owner_id, base_revision],
+    )
+    return cursor.rowcount == 1
+
+
+# --- folders ---------------------------------------------------------------------
+
+
+async def insert_folder(
+    conn: Conn,
+    folder_id: uuid.UUID,
+    owner_id: uuid.UUID,
+    parent_id: uuid.UUID | None,
+    name: str,
+) -> Folder:
+    cursor = await conn.execute(
+        "INSERT INTO note_folders (id, owner_id, parent_id, name, created_at,"
+        " updated_at) VALUES (%s, %s, %s, %s, now(), now())"
+        " RETURNING id, parent_id, name, revision",
+        [folder_id, owner_id, parent_id, name],
+    )
+    row = await cursor.fetchone()
+    if row is None:
+        raise RuntimeError("INSERT ... RETURNING returned no row")
+    return _folder(row)
+
+
+async def get_folder(
+    conn: Conn, owner_id: uuid.UUID, folder_id: uuid.UUID, lock: Lock = Lock.NONE
+) -> Folder | None:
+    cursor = await conn.execute(_GET_FOLDER[lock], [folder_id, owner_id])
+    row = await cursor.fetchone()
+    return None if row is None else _folder(row)
+
+
+async def all_folders(
+    conn: Conn, owner_id: uuid.UUID, lock: Lock = Lock.NONE
+) -> list[Folder]:
+    cursor = await conn.execute(_ALL_FOLDERS[lock], [owner_id])
+    return [_folder(r) for r in await cursor.fetchall()]
+
+
+async def folder_is_empty(
+    conn: Conn, owner_id: uuid.UUID, folder_id: uuid.UUID
+) -> bool:
+    cursor = await conn.execute(
+        "SELECT NOT EXISTS (SELECT 1 FROM notes WHERE owner_id = %s"
+        " AND folder_id = %s AND deleted_at IS NULL)"
+        " AND NOT EXISTS (SELECT 1 FROM note_folders WHERE owner_id = %s"
+        " AND parent_id = %s AND deleted_at IS NULL)",
+        [owner_id, folder_id, owner_id, folder_id],
+    )
+    row = await cursor.fetchone()
+    return row is not None and bool(row[0])
+
+
+async def rename_folder(
+    conn: Conn, owner_id: uuid.UUID, folder_id: uuid.UUID, base_revision: int, name: str
+) -> Folder | None:
+    cursor = await conn.execute(
+        "UPDATE note_folders SET name = %s"
+        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL AND revision = %s"
+        " RETURNING id, parent_id, name, revision",
+        [name, folder_id, owner_id, base_revision],
+    )
+    row = await cursor.fetchone()
+    return None if row is None else _folder(row)
+
+
+async def move_folder(
+    conn: Conn,
+    owner_id: uuid.UUID,
+    folder_id: uuid.UUID,
+    base_revision: int,
+    parent_id: uuid.UUID | None,
+) -> Folder | None:
+    cursor = await conn.execute(
+        "UPDATE note_folders SET parent_id = %s"
+        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL AND revision = %s"
+        " RETURNING id, parent_id, name, revision",
+        [parent_id, folder_id, owner_id, base_revision],
+    )
+    row = await cursor.fetchone()
+    return None if row is None else _folder(row)
+
+
+async def delete_folder(
+    conn: Conn, owner_id: uuid.UUID, folder_id: uuid.UUID, base_revision: int
+) -> bool:
+    cursor = await conn.execute(
+        "UPDATE note_folders SET name = '', deleted_at = now()"
+        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL AND revision = %s",
+        [folder_id, owner_id, base_revision],
+    )
+    return cursor.rowcount == 1

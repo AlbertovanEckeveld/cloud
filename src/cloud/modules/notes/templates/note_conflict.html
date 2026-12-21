@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% from "_components.html" import alert, back_link %}
+{% block title %}Notitie is intussen gewijzigd{% endblock %}
+{% block content %}
+  {{ back_link("/notes", "Notities") }}
+  <header class="page-header">
+    <h1>Notitie is intussen gewijzigd</h1>
+  </header>
+  {% call alert("warning") %}
+    {% if body is none %}
+      Deze notitie is gewijzigd sinds je hem opende, bijvoorbeeld in een ander
+      tabblad. Hij is daarom <strong>niet verwijderd</strong>.
+    {% else %}
+      Deze notitie is gewijzigd sinds je hem opende, bijvoorbeeld in een ander
+      tabblad. Jouw versie is daarom <strong>niet opgeslagen</strong>; er is
+      niets weggegooid.
+    {% endif %}
+  {% endcall %}
+  <section class="card">
+    <h2 class="card-title">Opgeslagen versie: {{ current.title or "Zonder titel" }}</h2>
+    <pre class="text-view">{{ current.body }}</pre>
+    <p class="actions"><a class="button button-secondary" href="/notes/{{ current.id }}">Opgeslagen versie openen</a></p>
+  </section>
+  {% if body is not none %}
+    <section class="card">
+      <h2 class="card-title">Jouw versie: {{ title or "Zonder titel" }}</h2>
+      <pre class="text-view">{{ body }}</pre>
+      <form method="post" action="/notes" enctype="multipart/form-data">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="title" value="{{ copy_title }}">
+        <input type="hidden" name="body" value="{{ body }}">
+        <p class="actions"><button type="submit">Bewaren als nieuwe notitie "{{ copy_title }}"</button></p>
+      </form>
+    </section>
+  {% endif %}
+{% endblock %}

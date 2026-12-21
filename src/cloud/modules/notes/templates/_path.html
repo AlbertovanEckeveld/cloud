@@ -1,0 +1,22 @@
+{#- Where a note or folder is: the folders above it, each a link. -#}
+{%- macro path(chain) -%}
+<nav class="breadcrumb" aria-label="Locatie">
+  <ol>
+    <li><a href="/notes">Notities</a></li>
+    {%- for node in chain %}
+    <li><a href="/notes/folders/{{ node.folder.id }}">{{ node.folder.name }}</a></li>
+    {%- endfor %}
+  </ol>
+</nav>
+{%- endmacro -%}
+
+{#- A folder to choose; `selected` is the one chosen now, None the top. -#}
+{%- macro folder_select(id, name, label, choices, selected) -%}
+<label for="{{ id }}">{{ label }}</label>
+<select id="{{ id }}" name="{{ name }}">
+  <option value=""{% if selected is none %} selected{% endif %}>Bovenaan (geen map)</option>
+  {%- for folder_id, folder_label in choices %}
+  <option value="{{ folder_id }}"{% if folder_id == selected %} selected{% endif %}>{{ folder_label }}</option>
+  {%- endfor %}
+</select>
+{%- endmacro -%}

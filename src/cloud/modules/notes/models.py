@@ -1,0 +1,50 @@
+"""Notes types shared by the service and the repo; no logic here."""
+
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+
+
+@dataclass(frozen=True, slots=True)
+class Note:
+    id: uuid.UUID
+    folder_id: uuid.UUID | None  # None: at the top
+    title: str
+    body: str
+    # Set by the database on every change; a change names the revision it
+    # started from, so it can never overwrite one it did not see.
+    revision: int
+    updated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class NoteSummary:
+    """A line in a list or the tree: without the body, which can be long."""
+
+    id: uuid.UUID
+    folder_id: uuid.UUID | None
+    title: str
+    updated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class Folder:
+    id: uuid.UUID
+    parent_id: uuid.UUID | None  # None: at the top
+    name: str
+    revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class FolderNode:
+    folder: Folder
+    folders: tuple[FolderNode, ...]
+    notes: tuple[NoteSummary, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Tree:
+    """All of one user's folders and notes, sorted by name."""
+
+    folders: tuple[FolderNode, ...]
+    notes: tuple[NoteSummary, ...]  # those at the top

@@ -1,0 +1,35 @@
+{% extends "notes_layout.html" %}
+{% from "_components.html" import empty %}
+{% block title %}Notities{% endblock %}
+{% block pane %}
+  <header class="page-header">
+    <h1>{{ "Zoekresultaten" if query else "Recent gewijzigd" }}</h1>
+    <p class="page-intro">Je eigen notities. Alleen jij kunt ze zien.</p>
+  </header>
+  {#- Paging links keep the search. -#}
+  {% set page_link = "/notes?" ~ ({"q": query}|urlencode ~ "&" if query else "") ~ "page=" %}
+  {% if notes %}
+    <section class="card">
+      <ul class="item-list">
+        {% for note in notes %}
+          <li>
+            <span><a class="note-link" href="/notes/{{ note.id }}">{{ note.title }}</a></span>
+            <span class="item-meta">{{ note.updated_at.strftime("%d-%m-%Y %H:%M") }}</span>
+          </li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% if page_number > 1 or has_next %}
+      <nav class="actions" aria-label="Pagina's">
+        {% if page_number > 1 %}<a class="button button-secondary" href="{{ page_link }}{{ page_number - 1 }}">Vorige</a>{% endif %}
+        {% if has_next %}<a class="button button-secondary" href="{{ page_link }}{{ page_number + 1 }}">Volgende</a>{% endif %}
+      </nav>
+    {% endif %}
+  {% elif query %}
+    {% call empty() %}Niets gevonden voor deze zoekopdracht.{% endcall %}
+  {% elif page_number == 1 %}
+    {% call empty() %}Nog geen notities.{% endcall %}
+  {% else %}
+    {% call empty() %}Op deze pagina staan geen notities.{% endcall %}
+  {% endif %}
+{% endblock %}
