@@ -333,7 +333,10 @@ async def follow_link(request: Request) -> Response:
         return screen.json({"error": NO_LINK}, 400)
     match found.kind:
         case links.Kind.FOUND:
-            return screen.json({"url": f"/notes/{found.note_id}"})
+            # [[Plan#Kop]]: the editor opens at that heading.
+            heading = written.partition("|")[0].partition("#")[2].partition("^")[0]
+            anchor = f"#{markdown.anchor_of(heading)}" if heading.strip() else ""
+            return screen.json({"url": f"/notes/{found.note_id}{anchor}"})
         case links.Kind.MISSING:
             folder = "" if found.folder_id is None else str(found.folder_id)
             title = links.title_of(written.partition("|")[0])
@@ -490,6 +493,7 @@ def _note(
         "revision": revision,
         "reading": reading,
         "html": html,
+        "headings": markdown.outline(note.body) if reading else [],
         # Each with the folders it is in, as the path above a note shows.
         "linked_from": [
             (source, all_chains.get(source.folder_id, ()) if source.folder_id else ())

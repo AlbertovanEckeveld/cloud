@@ -10,10 +10,12 @@ each with an optional |alias. Which note a link names, `resolve` decides.
 
 import re
 from collections.abc import Callable, Iterator, MutableMapping, Sequence
+from dataclasses import dataclass
 
 from markdown_it import MarkdownIt
 from markdown_it.common.utils import escapeHtml
 from markdown_it.renderer import RendererHTML
+from markdown_it.rules_core import StateCore
 from markdown_it.rules_inline import StateInline
 from markdown_it.token import Token
 from markdown_it.utils import OptionsDict
@@ -32,6 +34,24 @@ _EXTERNAL = re.compile(r"https?:", re.IGNORECASE)
 AMBIGUOUS = "Meer notities heten zo: schrijf [[Map/Titel]]."
 UNREACHABLE = "Die map bestaat niet."
 NOT_YET = "Bestaat nog niet: klik om hem te maken."
+
+
+@dataclass(frozen=True, slots=True)
+class Heading:
+    level: int  # 1 to 6
+    text: str  # without Markdown marks
+    anchor: str  # the id of the heading in the reading view
+
+
+def anchor_of(text: str) -> str:
+    """A heading's id: its words, joined by dashes.
+
+    Only letters, digits, _ and -, so always safe in an attribute; always
+    with "kop-" in front, so a heading never takes the id of an element of
+    the page itself ("editor", "title"), which a script would then find.
+    """
+    words = re.findall(r"\w+", text.lower())
+    return "-".join(["kop", *words])
 
 
 def link_allowed(url: str) -> bool:
@@ -77,14 +97,19 @@ def _wikilink(state: StateInline, silent: bool) -> bool:
     if found is None:
         return False
     written, alias = found.group(1), found.group(2)
-    key = links.normalize(written)
-    if key is None:
+    # [[Plan#Kop]]: a heading in that note; [[#Kop]]: one in this note.
+    note_part, _, heading = written.partition("#")
+    heading = heading.partition("^")[0].strip()
+    own = not note_part.strip()
+    key = None if own else links.normalize(written)
+    if (key is None and not own) or (own and not heading):
         return False
     if not silent:
         token = state.push("wikilink", "", 0)
         token.meta = {
-            "key": key,
-            "text": (alias or "").strip() or written.strip(),
+            "key": key,  # None: a heading in this note
+            "anchor": anchor_of(heading) if heading else None,
+            "text": (alias or "").strip() or (heading if own else written.strip()),
             # The title a missing note gets: the last part, as written.
             "title": links.title_of(written),
         }
@@ -101,13 +126,18 @@ def _render_wikilink(
 ) -> str:
     meta = tokens[idx].meta
     text = escapeHtml(meta["text"])
+    # Words and dashes only (anchor_of): safe in the attribute as it is.
+    anchor = "" if meta["anchor"] is None else f"#{meta['anchor']}"
+    if meta["key"] is None:
+        return f'<a class="wikilink" href="{anchor}">{text}</a>'
     resolve = env.get("resolve")
     if not callable(resolve):
         return f'<span class="wikilink">{text}</span>'
     found: Resolution = resolve(meta["key"])
     match found.kind:
         case Kind.FOUND:
-            return f'<a class="wikilink" href="/notes/{found.note_id}">{text}</a>'
+            href = f"/notes/{found.note_id}{anchor}"
+            return f'<a class="wikilink" href="{href}">{text}</a>'
         case Kind.MISSING:
             folder = "" if found.folder_id is None else str(found.folder_id)
             return (
@@ -127,6 +157,32 @@ def _render_wikilink(
             )
 
 
+def _heading_ids(state: StateCore) -> None:
+    used: set[str] = set()
+    for index, token in enumerate(state.tokens):
+        if token.type == "heading_open":
+            base = anchor_of(_plain(state.tokens[index + 1]))
+            anchor, number = base, 1
+            while anchor in used:  # the same heading again: -2, -3, ...
+                number += 1
+                anchor = f"{base}-{number}"
+            used.add(anchor)
+            token.attrSet("id", anchor)
+
+
+def _plain(inline: Token) -> str:
+    """A heading's text as it reads: without *, ` and the like."""
+    parts: list[str] = []
+    for child in inline.children or []:
+        if child.type in ("text", "code_inline"):
+            parts.append(child.content)
+        elif child.type in ("softbreak", "hardbreak"):
+            parts.append(" ")
+        elif child.type == "wikilink":
+            parts.append(child.meta["text"])
+    return "".join(parts).strip()
+
+
 _markdown = (
     _NoteMarkdown("commonmark", {"html": False, "linkify": False})
     .enable(["table", "strikethrough"])
@@ -134,6 +190,7 @@ _markdown = (
     .use(footnote_plugin)
 )
 _markdown.inline.ruler.before("link", "wikilink", _wikilink)
+_markdown.core.ruler.push("heading_ids", _heading_ids)
 _markdown.add_render_rule("link_open", _link_open)
 _markdown.add_render_rule("wikilink", _render_wikilink)
 
@@ -157,7 +214,7 @@ def link_targets(text: str) -> list[str]:
 
 def _wikilink_keys(tokens: Sequence[Token]) -> Iterator[str]:
     for token in tokens:
-        if token.type == "wikilink":
+        if token.type == "wikilink" and token.meta["key"] is not None:
             yield token.meta["key"]
         if token.children:
             yield from _wikilink_keys(token.children)
@@ -170,3 +227,17 @@ def code_lines(text: str) -> set[int]:
         if token.type in ("fence", "code_block") and token.map is not None:
             lines.update(range(*token.map))
     return lines
+
+
+def outline(text: str) -> list[Heading]:
+    """The headings of a text, in order, with the anchors render gives them."""
+    tokens = _markdown.parse(text)
+    return [
+        Heading(
+            level=int(token.tag[1:]),
+            text=_plain(tokens[index + 1]),
+            anchor=str(token.attrGet("id")),
+        )
+        for index, token in enumerate(tokens)
+        if token.type == "heading_open"
+    ]

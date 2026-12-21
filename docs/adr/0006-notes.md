@@ -142,6 +142,19 @@ wordt nooit stil overschreven.
     de pagina opnieuw als de open notitie erbij is. De titel in de editor
     wordt bewaard bij het verlaten van het veld of Enter (Escape zet hem
     terug), niet bij elke letter: één hernoeming herschrijft links één keer.
+- **Koppen en inhoudsopgave** (N4a):
+  - elke kop krijgt in de leesweergave een id uit zijn woorden, altijd met
+    `kop-` ervoor (`kop-plan-van-aanpak`; dezelfde kop nog eens: `-2`).
+    Alleen letters, cijfers, `_` en `-`, dus veilig in een attribuut; en
+    door het voorvoegsel kan een kop nooit het id van een element van de
+    pagina zelf krijgen (DOM clobbering);
+  - een inhoudsopgave naast de tekst (vanaf twee koppen), erboven als het
+    notitievak smal is; in de editor bijgewerkt tijdens het typen
+    (`static/notes/editor-outline.js`), en een klik zet de cursor op de kop;
+  - `[[Notitie#Kop]]` en `[[#Kop]]` (een kop in de notitie zelf) springen
+    naar die kop; de editor opent op de kop uit het adres (`#kop-…`).
+    De editor maakt ankers na zoals `markdown.py`: bij bijzondere tekens in
+    een kop kan dat verschillen, en dan opent hij bovenaan.
 - **Links in de editor** (N3b, `static/notes/editor-links.js`):
   - na `[[` een lijst van je notities. De titel alleen als de server de
     notitie daarmee vindt, anders het pad; de lijst komt uit de boom op de

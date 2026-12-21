@@ -107,7 +107,7 @@ async def test_a_note_is_shown_as_markdown(client: Client, username: str) -> Non
     page = await client.get(f"/notes/{note}?view=read")
 
     assert page.status == 200
-    assert b"<h2>Vandaag</h2>" in page.body
+    assert b'<h2 id="kop-vandaag">Vandaag</h2>' in page.body
     assert b'type="checkbox"' in page.body
     assert b"<textarea" not in page.body
     assert f'href="/notes/{note}"'.encode() in page.body  # back to editing

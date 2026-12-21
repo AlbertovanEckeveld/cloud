@@ -18,11 +18,30 @@
       <h1>{{ note.title }}</h1>
       <a class="button button-secondary" href="/notes/{{ note.id }}">{{ icon("pencil") }}<span>Bewerken</span></a>
     </header>
-    {#- Rendered on the server without raw HTML or unsafe links (markdown.py).
-        A [[link]] to a note that is not there yet is a button: links.js. -#}
-    <article class="markdown">{{ html }}</article>
+    <div class="note-body">
+      {%- if headings|length > 1 %}
+        {%- set top = headings|map(attribute="level")|min %}
+        <nav class="outline" aria-labelledby="outline-title">
+          <p class="outline-title" id="outline-title">Inhoud</p>
+          <ol>
+            {%- for heading in headings %}
+            <li data-depth="{{ heading.level - top }}"><a href="#{{ heading.anchor }}">{{ heading.text }}</a></li>
+            {%- endfor %}
+          </ol>
+        </nav>
+      {%- endif %}
+      {#- Rendered on the server without raw HTML or unsafe links (markdown.py).
+          A [[link]] to a note that is not there yet is a button: links.js. -#}
+      <article class="markdown">{{ html }}</article>
+    </div>
     <p class="item-meta">Gewijzigd {{ note.updated_at.strftime("%d-%m-%Y %H:%M") }}</p>
   {% else %}
+    <div class="note-body">
+    {#- Filled and kept up to date by static/notes/editor-outline.js. -#}
+    <nav class="outline" id="outline" aria-labelledby="outline-title" hidden>
+      <p class="outline-title" id="outline-title">Inhoud</p>
+      <ol></ol>
+    </nav>
     {#- multipart: the text is sent as is, so a full note fits the request limit. -#}
     <form class="note-editor" id="note-form" method="post" action="/notes/{{ note.id }}"
           enctype="multipart/form-data">
@@ -42,6 +61,7 @@
       <div class="code-editor" id="editor" hidden></div>
       <p class="actions" id="save-button"><button type="submit">Opslaan</button></p>
     </form>
+    </div>
     <div class="note-menu" id="note-menu" popover>
       <p>{{ folder_select("folder_id", "folder_id", "Map", choices, folder_id, form="note-form") }}</p>
       <form method="post" action="/notes/{{ note.id }}/delete">

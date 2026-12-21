@@ -13,7 +13,7 @@ from cloud.modules.notes.markdown import render
 def test_headings_lists_and_emphasis() -> None:
     html = render("# Titel\n\n- **vet** en *schuin*\n- `code`\n\n1. een\n2. twee")
 
-    assert "<h1>Titel</h1>" in html
+    assert '<h1 id="kop-titel">Titel</h1>' in html  # with its anchor (N4a)
     assert "<strong>vet</strong>" in html
     assert "<em>schuin</em>" in html
     assert "<code>code</code>" in html

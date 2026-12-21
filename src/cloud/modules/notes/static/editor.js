@@ -25,6 +25,7 @@ import {
 import { tags } from "./vendor/lezer-highlight.js";
 import { GFM, parser } from "./vendor/lezer-markdown.js";
 import { linkFeatures } from "./editor-links.js";
+import { outlineFeature } from "./editor-outline.js";
 
 const SAVE_AFTER_MS = 1000; // after the last key: not a request per key
 const RETRY_AFTER_MS = 5000; // when the server could not be reached
@@ -77,6 +78,7 @@ function start(form) {
         ]),
         markdown,
         linkFeatures(form.action.split("/").pop(), followLink),
+        outlineFeature(document.getElementById("outline")),
         syntaxHighlighting(markdownStyle()),
         theme(),
         EditorView.lineWrapping,
