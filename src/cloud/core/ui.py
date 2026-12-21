@@ -4,11 +4,15 @@ Lives in core so that every module gets the same shell; core still knows
 no module. A module's own templates come first, then these.
 """
 
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.templating import Jinja2Templates
+
+from cloud.core.auth import CurrentUser, current_user
 
 CORE_DIR = Path(__file__).parent
 STATIC_DIR = CORE_DIR / "static"
@@ -26,6 +30,58 @@ ASSET_PATHS = frozenset(
     for path in STATIC_DIR.rglob("*")
     if path.is_file()
 )
+
+
+@dataclass(frozen=True, slots=True)
+class NavItem:
+    href: str  # a page that exists; never a placeholder
+    label: str
+    icon: str  # a symbol id in static/icons/icons.svg
+
+
+@dataclass(frozen=True, slots=True)
+class NavGroup:
+    label: str | None
+    items: tuple[NavItem, ...]
+    admin_only: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ShownItem:
+    item: NavItem
+    current: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ShownGroup:
+    label: str | None
+    items: tuple[ShownItem, ...]
+
+
+def navigation_for(
+    navigation: Sequence[NavGroup], user: CurrentUser | None, path: str
+) -> list[ShownGroup]:
+    """The menu this user may see, with the current page marked.
+
+    Hiding a link is only convenience: every page checks access itself.
+    """
+    if user is None or user.needs_mfa_setup:
+        return []
+    return [
+        ShownGroup(
+            group.label,
+            tuple(
+                ShownItem(item, _is_current(item.href, path)) for item in group.items
+            ),
+        )
+        for group in navigation
+        if user.is_platform_admin or not group.admin_only
+    ]
+
+
+def _is_current(href: str, path: str) -> bool:
+    # "/" is only the start page itself, or it would mark every page.
+    return path == href or (href != "/" and path.startswith(f"{href}/"))
 
 
 def theme_of(request: Request) -> str:
@@ -53,9 +109,17 @@ def templates_for(directory: Path) -> Jinja2Templates:
     """A module's templates, with the shared ones (base.html) behind them."""
     return Jinja2Templates(
         directory=[directory, CORE_DIR / "templates"],
-        context_processors=[_theme_context],
+        context_processors=[_shell_context],
     )
 
 
-def _theme_context(request: Request) -> dict[str, object]:
-    return {"theme": theme_of(request)}
+def _shell_context(request: Request) -> dict[str, object]:
+    # These names win over a page's own (Starlette merges them last), hence
+    # a prefix no page uses.
+    user = current_user(request)
+    navigation: Sequence[NavGroup] = getattr(request.state, "navigation", ())
+    return {
+        "theme": theme_of(request),
+        "shell_user": user,
+        "shell_nav": navigation_for(navigation, user, request.url.path),
+    }

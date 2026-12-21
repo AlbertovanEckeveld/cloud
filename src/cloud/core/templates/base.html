@@ -1,3 +1,4 @@
+{%- from "_icon.html" import icon -%}
 <!doctype html>
 <html lang="nl" data-theme="{{ theme }}">
 <head>
@@ -7,11 +8,57 @@
   <link rel="preload" href="/static/core/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/core/tokens.css">
   <link rel="stylesheet" href="/static/core/base.css">
+  <link rel="stylesheet" href="/static/core/shell.css">
   {% block head %}{% endblock %}
 </head>
 <body>
-  <main>
-    {% block content %}{% endblock %}
-  </main>
+{% block body %}
+  <a class="skip-link" href="#main">Naar de inhoud</a>
+  <div class="shell">
+    {% if shell_nav %}
+      {#- A popover: a drawer on small screens, without any script; on wide
+          screens the stylesheet shows it as the sidebar. -#}
+      <nav class="sidebar" id="sidebar" popover aria-label="Hoofdmenu">
+        <div class="sidebar-header">
+          <a class="brand" href="/">{{ icon("cloud") }}<span class="nav-label">Cloud</span></a>
+          <button class="icon-button sidebar-close" type="button" popovertarget="sidebar"
+            popovertargetaction="hide" aria-label="Menu sluiten">{{ icon("x") }}</button>
+        </div>
+        {% for group in shell_nav %}
+          <div class="nav-group">
+            {% if group.label %}<p class="nav-heading" id="nav-{{ loop.index }}">{{ group.label }}</p>{% endif %}
+            <ul{% if group.label %} aria-labelledby="nav-{{ loop.index }}"{% endif %}>
+              {% for entry in group.items %}
+                <li><a href="{{ entry.item.href }}"{% if entry.current %} aria-current="page"{% endif %} title="{{ entry.item.label }}">
+                  {{- icon(entry.item.icon) }}<span class="nav-label">{{ entry.item.label }}</span></a></li>
+              {% endfor %}
+            </ul>
+          </div>
+        {% endfor %}
+      </nav>
+    {% endif %}
+    <div class="workspace">
+      <header class="topbar">
+        {% if shell_nav %}
+          <button class="icon-button menu-button" type="button" popovertarget="sidebar"
+            aria-label="Menu">{{ icon("menu") }}</button>
+        {% endif %}
+        <p class="topbar-title">{{ self.title() }}</p>
+        {% if shell_user %}
+          <div class="user-menu">
+            <span class="user-name">{{ icon("circle-user") }}<span>{{ shell_user.display_name }}</span></span>
+            <form method="post" action="/logout">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button class="button-ghost" type="submit">{{ icon("log-out") }}<span class="logout-label">Uitloggen</span></button>
+            </form>
+          </div>
+        {% endif %}
+      </header>
+      <main id="main">
+        {% block content %}{% endblock %}
+      </main>
+    </div>
+  </div>
+{% endblock %}
 </body>
 </html>

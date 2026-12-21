@@ -1,6 +1,7 @@
 """The shared look: design tokens, the theme choice and the shared templates."""
 
 import re
+import uuid
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from cloud.core import ui
+from cloud.core.auth import CurrentUser
 
 TOKENS = (ui.STATIC_DIR / "tokens.css").read_text()
 PAIR = re.compile(
@@ -140,3 +142,92 @@ def test_colours_meet_wcag_aa(theme: int, front: str, back: str, needed: float) 
     ratio = contrast(values[front][theme], values[back][theme])
 
     assert ratio >= needed, f"{front} on {back}: {ratio:.2f}"
+
+
+# --- the navigation ---------------------------------------------------------------
+
+NAV = (
+    ui.NavGroup(None, (ui.NavItem("/", "Start", "house"),)),
+    ui.NavGroup(
+        "Account",
+        (
+            ui.NavItem("/organizations", "Organisaties", "building"),
+            ui.NavItem("/account/apps", "Apps", "app-window"),
+        ),
+    ),
+    ui.NavGroup(
+        "Beheer",
+        (ui.NavItem("/admin/organizations", "Organisaties", "building"),),
+        admin_only=True,
+    ),
+)
+
+
+def user(*, admin: bool = False, held: bool = False) -> CurrentUser:
+    return CurrentUser(
+        id=uuid.uuid7(),
+        username="alice",
+        display_name="Alice",
+        is_platform_admin=admin,
+        needs_mfa_setup=held,
+    )
+
+
+def shown(viewer: CurrentUser | None, path: str) -> dict[str, bool]:
+    return {
+        entry.item.href: entry.current
+        for group in ui.navigation_for(NAV, viewer, path)
+        for entry in group.items
+    }
+
+
+def test_nobody_logged_in_sees_no_menu() -> None:
+    assert ui.navigation_for(NAV, None, "/") == []
+
+
+def test_an_admin_held_at_mfa_setup_sees_no_menu() -> None:
+    # Every link would only lead back to the setup page.
+    assert ui.navigation_for(NAV, user(admin=True, held=True), "/") == []
+
+
+def test_the_admin_group_is_only_for_platform_admins() -> None:
+    assert "/admin/organizations" not in shown(user(), "/")
+    assert "/admin/organizations" in shown(user(admin=True), "/")
+
+
+def test_only_the_current_page_is_marked() -> None:
+    assert shown(user(admin=True), "/organizations") == {
+        "/": False,
+        "/organizations": True,
+        "/account/apps": False,
+        "/admin/organizations": False,  # a longer path, not a sub-page
+    }
+
+
+def test_a_sub_page_marks_its_section_but_start_only_itself() -> None:
+    marked = shown(user(), f"/organizations/{uuid.uuid7()}")
+
+    assert marked["/organizations"] is True
+    assert marked["/"] is False
+
+
+def test_a_similar_prefix_is_not_a_sub_page() -> None:
+    assert shown(user(), "/account/apps-old")["/account/apps"] is False
+
+
+# --- icons ---------------------------------------------------------------------------
+
+SPRITE = (ui.STATIC_DIR / "icons" / "icons.svg").read_text()
+
+
+def test_the_sprite_holds_only_plain_shapes() -> None:
+    # No script, links or event handlers: the file is served from our origin.
+    for forbidden in ("<script", "href", " on", "<foreignObject", "<use", "<image"):
+        assert forbidden not in SPRITE
+
+
+def test_every_icon_used_is_in_the_sprite() -> None:
+    ids = set(re.findall(r'<symbol id="([a-z0-9-]+)"', SPRITE))
+    used = {item.icon for group in NAV for item in group.items}
+    assert used <= ids
+    assert {"cloud", "menu", "x", "log-out", "circle-user"} <= ids  # the shell

@@ -88,6 +88,7 @@
   /* Depth: subtle, never strong */
   --shadow-sm: 0 1px 2px rgb(16 24 40 / 0.06);
   --shadow-md: 0 4px 12px rgb(16 24 40 / 0.08);
+  --overlay: rgb(0 0 0 / 0.4); /* behind the drawer */
 
   /* Motion */
   --duration-fast: 150ms;
@@ -95,7 +96,17 @@
   --duration-slow: 200ms;
   --easing: cubic-bezier(0.2, 0, 0, 1);
 
-  /* Layout */
+  /* Layout. The breakpoints cannot be tokens (media queries take no
+     var()): 720px (drawer below) and 1024px (full sidebar above). */
   --container-narrow: 440px;
   --container-content: 960px;
+  --sidebar-width: 250px;
+  --sidebar-collapsed: 72px;
+  --drawer-width: min(280px, 85vw);
+  --topbar-height: 64px;
+  --icon-size: 20px;
+
+  /* Layers */
+  --z-topbar: 10;
+  --z-skip-link: 1000;
 }

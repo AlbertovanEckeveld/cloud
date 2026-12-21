@@ -149,6 +149,9 @@ async def test_a_third_party_app_shows_the_consent_page(
     assert b"Testapp" in page.body
     assert b"Je naam en gebruikersnaam" in page.body
     assert page.headers["cache-control"] == "no-store"
+    # On the way to another app: no menu of ours around the decision.
+    assert b'class="sidebar"' not in page.body
+    assert b'class="plain"' in page.body
 
 
 @pytest.mark.asyncio

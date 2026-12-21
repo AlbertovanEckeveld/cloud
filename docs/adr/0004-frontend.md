@@ -42,8 +42,33 @@ met een licht, donker en systeemthema. De CSP is streng
 - **Alleen wat er al is.** Er komen geen schermen, knoppen of menu's voor
   functies die nog niet bestaan.
 
+- **De app-shell** zit in `core/templates/base.html` en bestaat uit een
+  sidebar, een topbar met de huidige pagina, de gebruiker en Uitloggen, en
+  een skip-link.
+  - Pagina's buiten de app (inloggen, toestemming, de OAuth-meldingen)
+    gebruiken `plain.html`, zonder menu.
+  - De breedte bepaalt de vorm: vanaf 1024px de hele sidebar, vanaf 720px
+    alleen iconen, daaronder een lade.
+  - De lade is een native `popover`: geen script, en Escape of een klik
+    ernaast sluit hem.
+  - Een knop om in- en uit te klappen ontbreekt bewust: die vraagt een
+    bewaarde voorkeur en JavaScript.
+- **Het menu komt uit de composition root.** Elke module levert
+  `NavGroup`s, `app.py` geeft ze via de app-state door en core toont ze.
+  Er staan alleen pagina's in die bestaan. De groep Beheer is verborgen
+  voor wie geen platformbeheerder is, maar dat is gemak, geen beveiliging:
+  elke pagina controleert de toegang zelf. Een beheerder die nog in de
+  MFA-setup zit, ziet geen menu.
+- **Iconen: Lucide 1.94.0**, de licentie is ISC.
+  - Gecontroleerd tegen de sha256 die GitHub voor de release publiceert.
+  - Alleen de gebruikte iconen staan erin, als één sprite
+    (`static/icons/icons.svg`). Bij het samenstellen zijn alleen vormen en
+    hun maten overgenomen.
+  - Een test borgt dat er geen script, links of event handlers in de
+    sprite staan.
+
 ## Gevolgen
 
 - Een nieuwe module krijgt de layout met `ui.templates_for(...)`.
-- Iconen (Lucide, ISC) en de app-shell volgen in de volgende stappen, alleen
-  voor wat er al bestaat.
+- Een nieuwe module voegt haar menu toe in `app.py`, en een nieuw icoon aan
+  de sprite.

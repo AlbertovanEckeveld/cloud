@@ -1,0 +1,11 @@
+{#- Outside the app: logging in, or on the way to another app. No menu. -#}
+{% extends "base.html" %}
+{%- from "_icon.html" import icon -%}
+{% block body %}
+  <main id="main" class="plain">
+    <p class="plain-brand">{{ icon("cloud") }}<span>Cloud</span></p>
+    <div class="plain-card">
+      {% block content %}{% endblock %}
+    </div>
+  </main>
+{% endblock %}

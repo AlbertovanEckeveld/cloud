@@ -394,6 +394,19 @@ async def test_an_admin_held_at_setup_can_still_log_out(
 
 
 @pytest.mark.asyncio
+async def test_an_admin_held_at_setup_gets_no_menu(
+    client: Client, admin_name: str
+) -> None:
+    await client.login(admin_name)
+
+    page = await client.get("/account/mfa")
+
+    # Every menu link would only lead back here; logging out stays possible.
+    assert b'class="sidebar"' not in page.body
+    assert b'action="/logout"' in page.body
+
+
+@pytest.mark.asyncio
 async def test_an_admin_can_meet_the_rule_with_a_passkey(
     client: Client, admin_name: str
 ) -> None:

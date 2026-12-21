@@ -14,6 +14,7 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import BaseRoute, Mount, Route
 from starlette.staticfiles import StaticFiles
 
+from cloud.core import ui
 from cloud.core.auth import SESSION_COOKIE, CurrentUser, current_user
 from cloud.core.config import Secret
 from cloud.core.db import Pool
@@ -61,6 +62,35 @@ PASSKEY_COOKIE = "__Host-passkey"
 PASSKEY_LOGIN_FAILED = "Inloggen met deze passkey is niet gelukt."
 # Where a platform admin without MFA is held, and the only pages they can
 # reach until it is set up (see core.auth.AuthMiddleware).
+# This module's part of the menu: only pages that exist. Each page checks
+# access itself; the admin group is merely hidden from others.
+NAVIGATION = (
+    ui.NavGroup(
+        None,
+        (
+            ui.NavItem("/", "Start", "house"),
+            ui.NavItem("/organizations", "Organisaties", "building"),
+        ),
+    ),
+    ui.NavGroup(
+        "Account",
+        (
+            ui.NavItem("/account/mfa", "Beveiliging", "shield-check"),
+            ui.NavItem("/account/apps", "Apps met toegang", "app-window"),
+            ui.NavItem("/account/appearance", "Weergave", "palette"),
+        ),
+    ),
+    ui.NavGroup(
+        "Beheer",
+        (
+            ui.NavItem("/admin/users", "Gebruikers", "users"),
+            ui.NavItem("/admin/organizations", "Organisaties", "building"),
+            ui.NavItem("/admin/clients", "Apps (OIDC)", "key-round"),
+        ),
+        admin_only=True,
+    ),
+)
+
 MFA_SETUP_URL = "/account/mfa"
 MFA_SETUP_PATHS = frozenset(
     {
