@@ -25,9 +25,13 @@ from cloud.core.logging import RequestLogMiddleware, configure_logging
 from cloud.core.maintenance import run_daily
 from cloud.core.migrations import SCHEMA_VERSION, check_schema_version
 from cloud.core.security_headers import SecurityHeadersMiddleware
-from cloud.modules.identity import oidc_routes, passwords, signing_keys
+from cloud.modules.identity import cleanup as identity_cleanup
 from cloud.modules.identity import routes as identity_routes
-from cloud.modules.identity import service as identity
+from cloud.modules.identity.accounts import passwords
+from cloud.modules.identity.accounts import service as accounts_service
+from cloud.modules.identity.mfa import service as mfa_service
+from cloud.modules.identity.oidc import routes as oidc_routes
+from cloud.modules.identity.oidc import signing_keys
 
 # Forms here are small; anything larger is refused (413) before it is parsed.
 # Uploads (drive, photos) will get their own limit on their own routes.
@@ -53,11 +57,11 @@ async def healthz(request: Request) -> PlainTextResponse:
 async def resolve_user(pool: Pool, token: str) -> CurrentUser | None:
     """Adapter for core.auth, which may not import the identity module."""
     async with pool.connection() as conn:
-        user = await identity.resolve_session(conn, token)
+        user = await accounts_service.resolve_session(conn, token)
         # MFA is required for platform admins (docs/adr/0003): until it is
         # set up, their session only opens the setup pages.
         needs_mfa_setup = user is not None and (
-            user.is_platform_admin and not await identity.has_mfa(conn, user.id)
+            user.is_platform_admin and not await mfa_service.has_mfa(conn, user.id)
         )
     if user is None:
         return None
@@ -85,7 +89,7 @@ def create_app(config: Config) -> Starlette:
                 await check_schema_version(conn, SCHEMA_VERSION)
             await passwords.prewarm()
             cleanup = asyncio.create_task(
-                run_daily(pool, [purge_old_events, identity.purge_expired])
+                run_daily(pool, [purge_old_events, identity_cleanup.purge_expired])
             )
             yield {
                 "db_pool": pool,

@@ -6,7 +6,8 @@ The tables are code, not data, on purpose: a change of rights is then a
 reviewed commit, and nobody can grant rights through the app itself.
 
 Rules that depend on more than the role (the last owner stays, someone may
-leave on their own) stay in service.py, next to the data they need.
+leave on their own) stay in organizations/service.py, next to the data they
+need.
 """
 
 from collections.abc import Mapping

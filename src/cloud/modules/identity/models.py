@@ -1,4 +1,4 @@
-"""Identity types shared by service.py and repo.py; no logic here."""
+"""Identity types shared by its services and repos; no logic here."""
 
 import uuid
 from dataclasses import dataclass

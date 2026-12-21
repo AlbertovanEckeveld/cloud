@@ -8,7 +8,7 @@ from functools import cache
 from pathlib import Path
 
 from cloud.core.config import Config, Environment, Secret
-from cloud.modules.identity import signing_keys
+from cloud.modules.identity.oidc import signing_keys
 
 
 def random_mfa_key() -> Secret:

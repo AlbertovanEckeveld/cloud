@@ -5,20 +5,20 @@ import uuid
 from psycopg import AsyncConnection
 
 from cloud.core.config import Secret
-from cloud.modules.identity import repo
+from cloud.modules.identity.accounts import repo as accounts_repo
 from web_support import Client, csrf_from
 
 
 async def user_id(url: Secret, name: str) -> uuid.UUID:
     async with await AsyncConnection.connect(url.reveal()) as conn:
-        user = await repo.get_user_by_username(conn, name)
+        user = await accounts_repo.get_user_by_username(conn, name)
     assert user is not None
     return user.id
 
 
 async def status_of(url: Secret, name: str) -> str:
     async with await AsyncConnection.connect(url.reveal()) as conn:
-        user = await repo.get_user_by_username(conn, name)
+        user = await accounts_repo.get_user_by_username(conn, name)
     assert user is not None
     return user.status.value
 

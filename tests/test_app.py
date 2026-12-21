@@ -7,7 +7,7 @@ from asgi_support import call
 from cloud.app import build_app, create_app
 from cloud.core.config import Environment, Secret
 from cloud.core.migrations import SCHEMA_VERSION, MigrationError
-from cloud.modules.identity.signing_keys import SigningKeyError
+from cloud.modules.identity.oidc.signing_keys import SigningKeyError
 from config_support import make_config, random_mfa_key, signing_keys_for_tests
 
 DB_URL = Secret("postgresql://user:pw-not-real@db.invalid:5432/app")

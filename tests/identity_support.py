@@ -7,7 +7,7 @@ import uuid
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 
-from cloud.modules.identity import repo
+from cloud.modules.identity.accounts import repo as accounts_repo
 from cloud.modules.identity.models import (
     ClientType,
     Group,
@@ -17,6 +17,8 @@ from cloud.modules.identity.models import (
     Status,
     User,
 )
+from cloud.modules.identity.oidc import repo as oidc_repo
+from cloud.modules.identity.organizations import repo as organizations_repo
 
 
 async def seed_user(
@@ -35,7 +37,7 @@ async def seed_user(
         status=Status.DISABLED if disabled else Status.ACTIVE,
         is_platform_admin=platform_admin,
     )
-    await repo.insert_user(conn, user)
+    await accounts_repo.insert_user(conn, user)
     return user
 
 
@@ -70,7 +72,7 @@ async def seed_client(
     secret_hash = (
         None if secret is None else hashlib.sha256(secret.encode()).hexdigest()
     )
-    await repo.insert_oauth_client(conn, client, secret_hash)
+    await oidc_repo.insert_oauth_client(conn, client, secret_hash)
     return client
 
 
@@ -80,7 +82,7 @@ async def seed_organization(
     members: dict[User, Role] | None = None,
 ) -> Organization:
     organization = Organization(id=uuid.uuid7(), slug=slug, name=slug.title())
-    await repo.insert_organization(conn, organization)
+    await organizations_repo.insert_organization(conn, organization)
     for user, role in (members or {}).items():
-        await repo.insert_membership(conn, organization.id, user.id, role)
+        await organizations_repo.insert_membership(conn, organization.id, user.id, role)
     return organization

@@ -12,16 +12,16 @@ migrate:  ## applies migrations/*.sql to DATABASE_URL from .env
 	PYTHONPATH=src uv run --env-file .env python -m cloud.core.migrations
 
 create-admin:  ## first platform admin on a fresh install; prompts for input
-	PYTHONPATH=src uv run --env-file .env python -m cloud.modules.identity.bootstrap
+	PYTHONPATH=src uv run --env-file .env python -m cloud.modules.identity.commands.bootstrap
 
 create-client:  ## register a public OIDC client (PKCE); prompts for input
-	PYTHONPATH=src uv run --env-file .env python -m cloud.modules.identity.create_client
+	PYTHONPATH=src uv run --env-file .env python -m cloud.modules.identity.commands.create_client
 
 reset-mfa:  ## remove a user's two-step verification (lost phone); prompts for input
-	PYTHONPATH=src uv run --env-file .env python -m cloud.modules.identity.reset_mfa
+	PYTHONPATH=src uv run --env-file .env python -m cloud.modules.identity.commands.reset_mfa
 
 signing-key:  ## new key for signing ID tokens in CLOUD_SIGNING_KEYS_DIR (restart after)
-	PYTHONPATH=src uv run --env-file .env python -m cloud.modules.identity.signing_keys
+	PYTHONPATH=src uv run --env-file .env python -m cloud.modules.identity.oidc.signing_keys
 
 test:  ## needs TEST_DATABASE_URL in .env (a database ending in _test)
 	uv run --env-file .env pytest

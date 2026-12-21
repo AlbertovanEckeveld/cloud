@@ -286,3 +286,36 @@ we met de OpenID-conformance-suite.
   - als een beheerder de scopes van de client inperkt
   - bij het verwijderen van de client of de gebruiker (cascade)
   - na een jaar (dagelijkse opruiming).
+
+## Aanvulling (2026-12-21): indeling van de module in onderdelen
+
+De module was gegroeid tot één `service.py` van 1500 regels en één `repo.py`
+van 1200 regels, met vijf onderwerpen door elkaar. Ze is nu per onderwerp
+ingedeeld. Elk onderdeel volgt de vorm uit CLAUDE.md
+(`routes`/`service`/`repo`).
+
+| Onderdeel        | Inhoud                                                            |
+|------------------|-------------------------------------------------------------------|
+| `accounts/`      | gebruikers, wachtwoorden, inloggen (ook met passkey), sessies;   |
+|                  | `credentials.py`: wachtwoordcontrole met throttling               |
+| `mfa/`           | TOTP, herstelcodes, passkeys beheren                              |
+| `organizations/` | organisaties, leden, groepen                                      |
+| `admin/`         | gebruikers- en clientbeheer door platformbeheerders               |
+| `oidc/`          | OAuth/OIDC, clients, tokens, toestemming, apps met toegang        |
+| `settings/`      | weergave                                                          |
+| `commands/`      | `make create-admin`, `create-client`, `reset-mfa`                 |
+
+- **Gedeeld, op het hoogste niveau:**
+  - `models.py`, `errors.py` en `permissions.py`
+  - `common.py`: audit, conflicten, namen en de rechtencheck voor het platform
+  - `web.py`: de HTTP-hulpjes
+  - `cleanup.py`: de dagelijkse opruiming
+  - `routes.py`: voegt alle routes en het menu samen
+- **De richting van de imports ligt vast en kent geen kringen.**
+  - `accounts` roept `mfa` aan voor de tweede factor. `mfa` gebruikt
+    alleen `accounts/credentials.py` (en de repo's), nooit de service van
+    `accounts`.
+  - Binnen identity mogen onderdelen elkaars repo lezen: het blijft één
+    module. Andere modules gaan, zoals altijd, alleen via een service.
+- **Gedrag is niet veranderd.** Het splitsen gebeurde met een script via
+  de AST, en dezelfde 1266 tests slagen.

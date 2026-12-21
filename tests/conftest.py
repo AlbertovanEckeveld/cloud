@@ -16,7 +16,9 @@ from cloud.app import create_app
 from cloud.core.config import Environment, Secret
 from cloud.core.db import Pool, create_pool, open_pool
 from cloud.core.migrations import main as run_migrations
-from cloud.modules.identity import passwords, repo
+from cloud.modules.identity.accounts import passwords
+from cloud.modules.identity.accounts import repo as accounts_repo
+from cloud.modules.identity.mfa import repo as mfa_repo
 from config_support import make_config
 from db_support import UnsafeTestDatabaseError, load_test_database_url
 from identity_support import seed_user
@@ -125,7 +127,7 @@ async def username(migrated_database: Secret) -> str:
     name = f"u{uuid.uuid4().hex[:12]}"
     async with await AsyncConnection.connect(migrated_database.reveal()) as conn:
         user = await seed_user(conn, name)
-        await repo.set_password_hash(
+        await accounts_repo.set_password_hash(
             conn, user.id, await passwords.hash_password(PASSWORD)
         )
         await conn.commit()
@@ -140,10 +142,10 @@ async def admin_with_mfa(migrated_database: Secret) -> AsyncIterator[str]:
     url = migrated_database.reveal()
     async with await AsyncConnection.connect(url) as conn:
         user = await seed_user(conn, name, platform_admin=True)
-        await repo.set_password_hash(
+        await accounts_repo.set_password_hash(
             conn, user.id, await passwords.hash_password(PASSWORD)
         )
-        await repo.insert_passkey(
+        await mfa_repo.insert_passkey(
             conn, user.id, "Laptop", secrets.token_bytes(16), b"key", 0
         )
         await conn.commit()

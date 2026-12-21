@@ -11,14 +11,16 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 
-from cloud.modules.identity import oidc_service, repo, signing_keys
 from cloud.modules.identity.models import (
     NewAccessToken,
     NewRefreshToken,
     OAuthClient,
     User,
 )
-from cloud.modules.identity.oauth_server import OAuthReply, OAuthRequest
+from cloud.modules.identity.oidc import repo as oidc_repo
+from cloud.modules.identity.oidc import service as oidc_service
+from cloud.modules.identity.oidc import signing_keys
+from cloud.modules.identity.oidc.oauth_server import OAuthReply, OAuthRequest
 from config_support import signing_keys_for_tests
 
 type Conn = AsyncConnection[TupleRow]
@@ -165,7 +167,7 @@ async def offline_tokens(conn: Conn, user: User, client: OAuthClient) -> Tokens:
     family = uuid.uuid7()
     refresh = secrets.token_urlsafe(32)
     access = secrets.token_urlsafe(32)
-    await repo.insert_refresh_family(
+    await oidc_repo.insert_refresh_family(
         conn,
         NewRefreshToken(
             token=refresh,
@@ -178,8 +180,10 @@ async def offline_tokens(conn: Conn, user: User, client: OAuthClient) -> Tokens:
         ),
         timedelta(days=30),
     )
-    await repo.insert_refresh_token(conn, family, digest(refresh), timedelta(days=14))
-    await repo.insert_access_token(
+    await oidc_repo.insert_refresh_token(
+        conn, family, digest(refresh), timedelta(days=14)
+    )
+    await oidc_repo.insert_access_token(
         conn,
         NewAccessToken(
             token=access,

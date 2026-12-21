@@ -56,7 +56,7 @@ class Config:
     # are bound to its host name for good: decide it before anyone adds one.
     public_origin: str
     # The PEM files that sign ID tokens (one per kid); see
-    # cloud.modules.identity.signing_keys for the checks on its contents.
+    # cloud.modules.identity.oidc.signing_keys for the checks on its contents.
     signing_keys_dir: Path
 
 

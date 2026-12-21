@@ -11,13 +11,15 @@ from typing import NoReturn
 from starlette.datastructures import FormData
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 
 from cloud.core import ui
 from cloud.core.auth import CurrentUser
+from cloud.core.config import Secret
 from cloud.core.csrf import CSRF_FIELD, csrf_token, csrf_valid, set_csrf_cookie
 from cloud.core.db import Pool
-from cloud.modules.identity import service
+from cloud.modules.identity.admin import service as admin_service
+from cloud.modules.identity.mfa import passkeys
 
 templates = ui.templates_for(Path(__file__).parent / "templates")
 
@@ -49,7 +51,7 @@ async def denied(
     # A connection of its own: the refused action was rolled back.
     pool: Pool = request.state.db_pool
     async with pool.connection() as conn:
-        await service.record_denied(
+        await admin_service.record_denied(
             conn,
             actor.id,
             attempted,
@@ -145,3 +147,25 @@ def _valid_return_path(path: str) -> bool:
         and len(path) <= MAX_RETURN_LENGTH
         and all("!" <= c <= "~" and c != "\\" for c in path)
     )
+
+
+MAX_CODE_INPUT = 20
+
+
+WRONG_CODE = "De code klopt niet. Probeer het opnieuw."
+
+
+def json_response(data: dict[str, object], status_code: int = 200) -> Response:
+    response = JSONResponse(data, status_code=status_code)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def relying_party(request: Request) -> passkeys.RelyingParty:
+    origin: str = request.state.public_origin
+    return passkeys.relying_party(origin)
+
+
+def mfa_key(request: Request) -> Secret:
+    key: Secret = request.state.mfa_key
+    return key
