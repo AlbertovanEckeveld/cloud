@@ -13,6 +13,7 @@ from cloud.modules.notes import service
 from cloud.modules.notes.errors import (
     FolderNotFoundError,
     InvalidNoteError,
+    NameTakenError,
     NoteConflictError,
     NoteNotFoundError,
 )
@@ -413,3 +414,61 @@ async def test_a_new_note_only_goes_in_ones_own_folder(
 
     with pytest.raises(FolderNotFoundError):
         await service.create_untitled_note(db, alice.id, folder_id=folder.id)
+
+
+# --- renaming, apart from the text ------------------------------------------------
+
+
+async def test_a_rename_keeps_the_text(db: Conn, alice: User) -> None:
+    note = await service.create_note(db, alice.id, title="Plan", body="stap 1")
+
+    renamed = await service.rename_note(
+        db, alice.id, note.id, base_revision=note.revision, title="  Plan Q1 "
+    )
+
+    assert (renamed.title, renamed.body) == ("Plan Q1", "stap 1")
+    assert renamed.revision > note.revision
+    assert ("notes.renamed", str(note.id), "{}") in await audit_events(db)
+
+
+async def test_a_rename_on_an_old_revision_is_a_conflict(db: Conn, alice: User) -> None:
+    note = await service.create_note(db, alice.id, title="Plan", body="")
+    await service.update_note(
+        db, alice.id, note.id, base_revision=note.revision, title="Plan", body="x"
+    )
+
+    with pytest.raises(NoteConflictError):
+        await service.rename_note(
+            db, alice.id, note.id, base_revision=note.revision, title="Ander"
+        )
+
+
+async def test_a_rename_is_checked_like_a_title(db: Conn, alice: User) -> None:
+    note = await service.create_note(db, alice.id, title="Plan", body="")
+    await service.create_note(db, alice.id, title="Ander", body="")
+
+    with pytest.raises(InvalidNoteError):
+        await service.rename_note(
+            db, alice.id, note.id, base_revision=note.revision, title="a/b"
+        )
+    with pytest.raises(NameTakenError):
+        await service.rename_note(
+            db, alice.id, note.id, base_revision=note.revision, title="ander"
+        )
+
+
+async def test_only_the_owner_renames(db: Conn, alice: User, bob: User) -> None:
+    note = await service.create_note(db, alice.id, title="Plan", body="")
+
+    with pytest.raises(NoteNotFoundError):
+        await service.rename_note(
+            db, bob.id, note.id, base_revision=note.revision, title="Van Bob"
+        )
+
+
+async def test_the_tree_knows_each_notes_revision(db: Conn, alice: User) -> None:
+    note = await service.create_note(db, alice.id, title="Plan", body="")
+
+    tree = await service.tree(db, alice.id)
+
+    assert tree.notes[0].revision == note.revision

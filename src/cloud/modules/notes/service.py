@@ -156,6 +156,25 @@ async def update_note(
     return note
 
 
+async def rename_note(
+    conn: Conn,
+    owner_id: uuid.UUID,
+    note_id: uuid.UUID,
+    *,
+    base_revision: int,
+    title: str,
+) -> Note:
+    """Only the title, from the tree: the text stays as it is."""
+    title = _check_title(title)
+    async with conn.transaction():  # see _unique_name
+        async with _unique_name(conn):
+            note = await repo.rename_note(conn, owner_id, note_id, base_revision, title)
+        if note is None:
+            raise await _why_note_unchanged(conn, owner_id, note_id)
+        await _audit(conn, "notes.renamed", owner_id, "note", note.id)
+    return note
+
+
 async def move_note(
     conn: Conn,
     owner_id: uuid.UUID,

@@ -70,7 +70,7 @@ wordt nooit stil overschreven.
 - **De lijst staat op revisie**, zodat het laatst gewijzigde bovenaan staat.
   Een revisie stijgt bij elke wijziging, ook binnen één transactie, en
   `updated_at` doet dat niet.
-- **Audit:** aanmaken, wijzigen, verplaatsen en verwijderen van notities en
+- **Audit:** aanmaken, wijzigen, hernoemen, verplaatsen en verwijderen van notities en
   mappen worden vastgelegd, met alleen het id. Titels, namen en tekst zijn
   persoonsgegevens en komen er niet in. Lezen wordt niet gelogd.
 - **Het scherm** (N1c): links de boom met al je mappen en notities, rechts
@@ -78,8 +78,24 @@ wordt nooit stil overschreven.
   - De boom gebruikt `<details>`: mappen gaan open en dicht zonder script,
     dus de CSP hoeft niet te veranderen.
   - `/notes/<id>` is de editor, die zelf opslaat (N2a, ADR-0007);
-    `?view=read` toont de notitie opgemaakt. Mappen hebben een eigen
-    pagina, `/notes/folders/<id>`; die gaat in N2b op in de boom.
+    `?view=read` toont de notitie opgemaakt.
+- **Alles wijzigen gebeurt in de boom zelf** (N2b, `static/notes/tree.js`),
+  zonder eigen pagina's of kaarten met formulieren:
+  - een contextmenu (rechtermuisknop, Shift+F10 of de menutoets, of ⋯
+    voor touch), met nieuw, openen, naam wijzigen, verplaatsen en
+    verwijderen;
+  - een naam wijzigen ter plekke: dubbelklik op een map, of F2;
+  - verplaatsen door te slepen, of via "Verplaatsen naar…" (voor
+    toetsenbord en touch);
+  - Delete verwijdert; een notitie pas na een bevestiging, omdat er nog
+    geen prullenbak is.
+  - De routes antwoorden in JSON, met dezelfde CSRF-controle. De boom
+    stuurt de revisie mee die hij toont: is er intussen iets gewijzigd,
+    dan gebeurt er niets (409).
+  - Wordt de open notitie gewijzigd, dan slaat de editor eerst op
+    (`notes:flush`), zodat de boom van de nieuwste revisie uitgaat.
+  - Iets nieuws komt naast wat open staat, zoals in een bestandsbeheerder.
+  - De mappenpagina toont alleen nog wat erin zit.
   - Bewerken en verplaatsen gebeuren in één transactie: mislukt het
     verplaatsen, dan wordt ook de bewerking teruggedraaid.
 - **Elke schrijvende functie in de service opent zelf een transactie.** Een

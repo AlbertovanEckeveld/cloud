@@ -161,7 +161,7 @@ function start(form) {
       for (const field of document.querySelectorAll('input[name="revision"]')) {
         field.value = String(answer.revision);
       }
-      renameInTree(answer.title);
+      renameInTree(answer.title, answer.revision);
       if (dirty) {
         timer = setTimeout(saveNow, SAVE_AFTER_MS);
         show("Niet opgeslagen");
@@ -187,14 +187,17 @@ function start(form) {
     return false;
   }
 
-  function renameInTree(name) {
+  function renameInTree(name, revision) {
     if (typeof name !== "string") {
       return;
     }
-    // The tree, the top bar and the tab show the saved title, as a reload would.
-    const current = document.querySelector('.tree a[aria-current="page"] span');
-    if (current) {
-      current.textContent = name;
+    // The tree, the top bar and the tab show the saved title, as a reload
+    // would; the tree's next change starts from this revision.
+    const item = document.querySelector('.tree a[aria-current="page"]');
+    if (item) {
+      item.querySelector(".tree-name").textContent = name;
+      item.dataset.name = name;
+      item.dataset.revision = String(revision);
     }
     const top = document.querySelector(".topbar-title");
     if (top) {
@@ -260,6 +263,11 @@ function start(form) {
     return element;
   }
 
+  // The tree asks before it changes this note: then it starts from our revision.
+  document.addEventListener("notes:flush", (event) => {
+    event.detail.saved = saveNow();
+  });
+
   // --- leaving the page: save first ----------------------------------------
 
   function readingUrl() {
@@ -275,6 +283,7 @@ function start(form) {
   document.addEventListener("click", (event) => {
     const link = event.target.closest("a[href]");
     if (
+      event.defaultPrevented || // the tree's own buttons, inside its links
       !link ||
       !(dirty || saving) ||
       link.origin !== location.origin ||

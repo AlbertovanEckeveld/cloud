@@ -1,5 +1,6 @@
 """The notes screen: the tree, the reading view and the folder pages."""
 
+import json
 import re
 import uuid
 from collections.abc import Mapping
@@ -45,11 +46,11 @@ def id_in(location: str, prefix: str) -> uuid.UUID:
 async def new_folder(
     client: Client, name: str, parent: uuid.UUID | None = None
 ) -> uuid.UUID:
-    token = await csrf_from(await client.get("/notes/folders/new"))
+    token = await csrf_from(await client.get("/notes"))
     fields = {"csrf_token": token, "name": name, "parent_id": str(parent or "")}
     response = await client.post("/notes/folders", fields)
-    assert response.status == 303, response.body
-    return id_in(response.headers["location"], "/notes/folders/")
+    assert response.status == 201, response.body
+    return uuid.UUID(json.loads(response.body)["id"])
 
 
 async def new_note(
@@ -73,13 +74,26 @@ def revision_on(page: Response) -> str:
     return found.group(1).decode()
 
 
+def folder_revision(page: Response, folder: uuid.UUID) -> str:
+    """As the tree knows it: tree.js sends it with a change."""
+    found = re.search(
+        f'data-id="{folder}"\\s+data-revision="(\\d+)"'.encode(), page.body
+    )
+    assert found is not None
+    return found.group(1).decode()
+
+
 async def folder_action(
     client: Client, folder: uuid.UUID, action: str, **fields: str
 ) -> Response:
-    page = await client.get(f"/notes/folders/{folder}")
+    page = await client.get("/notes")
     return await client.post(
         f"/notes/folders/{folder}/{action}",
-        {"csrf_token": await csrf_from(page), "revision": revision_on(page), **fields},
+        {
+            "csrf_token": await csrf_from(page),
+            "revision": folder_revision(page, folder),
+            **fields,
+        },
     )
 
 
@@ -269,7 +283,7 @@ async def test_a_folder_page_lists_its_contents(client: Client, username: str) -
 async def test_a_folder_name_is_unique(client: Client, username: str) -> None:
     await client.login(username)
     await new_folder(client, "Werk")
-    token = await csrf_from(await client.get("/notes/folders/new"))
+    token = await csrf_from(await client.get("/notes"))
 
     response = await client.post(
         "/notes/folders", {"csrf_token": token, "name": "werk", "parent_id": ""}
@@ -285,7 +299,8 @@ async def test_a_folder_is_renamed(client: Client, username: str) -> None:
 
     response = await folder_action(client, work, "rename", name="Kantoor")
 
-    assert response.status == 303
+    assert response.status == 200
+    assert json.loads(response.body)["name"] == "Kantoor"
     assert b"Kantoor" in (await client.get(f"/notes/folders/{work}")).body
 
 
@@ -294,14 +309,14 @@ async def test_a_rename_on_an_old_revision_is_a_conflict(
 ) -> None:
     await client.login(username)
     work = await new_folder(client, "Werk")
-    page = await client.get(f"/notes/folders/{work}")
+    page = await client.get("/notes")
     await folder_action(client, work, "rename", name="Kantoor")
 
     response = await client.post(
         f"/notes/folders/{work}/rename",
         {
             "csrf_token": await csrf_from(page),
-            "revision": revision_on(page),
+            "revision": folder_revision(page, work),
             "name": "X",
         },
     )
@@ -328,7 +343,7 @@ async def test_a_folder_moves(client: Client, username: str) -> None:
 
     response = await folder_action(client, work, "move", parent_id=str(archive))
 
-    assert response.status == 303
+    assert response.status == 200
     page = await client.get(f"/notes/folders/{archive}")
     assert f'href="/notes/folders/{work}"'.encode() in page.body
 
@@ -344,8 +359,7 @@ async def test_only_an_empty_folder_is_deleted(client: Client, username: str) ->
 
     assert refused.status == 400
     assert b"Deze map is niet leeg" in refused.body
-    assert deleted.status == 303
-    assert deleted.headers["location"] == "/notes"
+    assert deleted.status == 200
     assert (await client.get(f"/notes/folders/{empty}")).status == 404
 
 
@@ -354,7 +368,7 @@ async def test_someone_elses_folder_does_not_exist(
 ) -> None:
     await client.login(username)
     work = await new_folder(client, "Werk")
-    revision = revision_on(await client.get(f"/notes/folders/{work}"))
+    revision = folder_revision(await client.get("/notes"), work)
     await other.login(other_username)
     token = await csrf_from(await other.get("/notes"))
 
@@ -385,11 +399,11 @@ async def test_someone_elses_folder_does_not_exist(
     assert b"Werk" in (await client.get(f"/notes/folders/{work}")).body
 
 
-async def test_folder_pages_need_a_login(client: Client) -> None:
-    for path in ("/notes/folders/new", f"/notes/folders/{uuid.uuid7()}"):
-        response = await client.get(path)
-        assert response.status == 303
-        assert response.headers["location"] == "/login"
+async def test_a_folder_page_needs_a_login(client: Client) -> None:
+    response = await client.get(f"/notes/folders/{uuid.uuid7()}")
+
+    assert response.status == 303
+    assert response.headers["location"] == "/login"
 
 
 async def test_a_move_into_a_missing_folder_is_explained(
@@ -409,7 +423,7 @@ async def test_an_invalid_folder_name_is_explained(
     client: Client, username: str, name: str
 ) -> None:
     await client.login(username)
-    token = await csrf_from(await client.get("/notes/folders/new"))
+    token = await csrf_from(await client.get("/notes"))
 
     response = await client.post(
         "/notes/folders", {"csrf_token": token, "name": name, "parent_id": ""}

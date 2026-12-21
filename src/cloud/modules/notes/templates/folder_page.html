@@ -1,17 +1,12 @@
+{#- What is in a folder. Renaming, moving and deleting happen in the tree
+    (right-click, double-click or drag), not on a page of their own. -#}
 {% extends "notes_layout.html" %}
-{% from "_components.html" import alert, empty %}
+{% from "_components.html" import empty %}
 {% from "_icon.html" import icon %}
-{% from "_path.html" import path, folder_select %}
+{% from "_path.html" import path %}
 {% block title %}{{ node.folder.name }}{% endblock %}
 {% block pane %}
   {{ path(chain[:-1]) }}
-  {% if error %}{% call alert("error") %}{{ error }}{% endcall %}{% endif %}
-  {% if conflict %}
-    {% call alert("warning") %}
-      Deze map is gewijzigd sinds je de pagina opende, bijvoorbeeld in een ander
-      tabblad. Er is <strong>niets veranderd</strong>; hieronder staat de map zoals hij nu is.
-    {% endcall %}
-  {% endif %}
   <header class="page-header page-header-actions">
     <h1>{{ node.folder.name }}</h1>
     <form method="post" action="/notes/new">
@@ -19,7 +14,8 @@
       <input type="hidden" name="folder_id" value="{{ node.folder.id }}">
       <button type="submit">{{ icon("file-plus") }}<span>Nieuwe notitie hier</span></button>
     </form>
-    <a class="button button-secondary" href="/notes/folders/new?parent={{ node.folder.id }}">{{ icon("folder-plus") }}<span>Nieuwe submap</span></a>
+    <button class="button-secondary" type="button" data-action="new-folder"
+            data-parent="{{ node.folder.id }}" hidden>{{ icon("folder-plus") }}<span>Nieuwe submap</span></button>
   </header>
   {% if node.folders or node.notes %}
     <section class="card">
@@ -38,36 +34,4 @@
   {% else %}
     {% call empty() %}Deze map is leeg.{% endcall %}
   {% endif %}
-
-  {%- set folder = node.folder %}
-  <section class="card">
-    <h2 class="card-title">Naam wijzigen</h2>
-    <form method="post" action="/notes/folders/{{ folder.id }}/rename">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <input type="hidden" name="revision" value="{{ folder.revision }}">
-      <p>
-        <label for="name">Naam</label>
-        <input id="name" name="name" value="{{ folder.name }}" maxlength="{{ max_name }}" required autocomplete="off">
-      </p>
-      <p class="actions"><button class="button-secondary" type="submit">Naam opslaan</button></p>
-    </form>
-  </section>
-  <section class="card">
-    <h2 class="card-title">Verplaatsen</h2>
-    <form method="post" action="/notes/folders/{{ folder.id }}/move">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <input type="hidden" name="revision" value="{{ folder.revision }}">
-      <p>{{ folder_select("parent_id", "parent_id", "Naar", choices, folder.parent_id) }}</p>
-      <p class="actions"><button class="button-secondary" type="submit">Verplaatsen</button></p>
-    </form>
-  </section>
-  <section class="card card-danger">
-    <h2 class="card-title">Verwijderen</h2>
-    <p>Alleen een lege map kan weg.</p>
-    <form method="post" action="/notes/folders/{{ folder.id }}/delete">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <input type="hidden" name="revision" value="{{ folder.revision }}">
-      <button class="button-danger" type="submit">Map verwijderen</button>
-    </form>
-  </section>
 {% endblock %}
