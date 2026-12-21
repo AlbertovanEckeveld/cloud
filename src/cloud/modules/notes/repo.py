@@ -219,6 +219,43 @@ async def delete_note(
     return cursor.rowcount == 1
 
 
+# --- links -----------------------------------------------------------------------
+
+
+async def replace_links(
+    conn: Conn, owner_id: uuid.UUID, source_id: uuid.UUID, targets: list[str]
+) -> None:
+    """What a note links to, now: the old links go, these come."""
+    await conn.execute(
+        "DELETE FROM note_links WHERE owner_id = %s AND source_id = %s",
+        [owner_id, source_id],
+    )
+    if not targets:
+        return
+    # One statement for all of them; each value is still a parameter.
+    await conn.execute(
+        "INSERT INTO note_links (id, owner_id, source_id, target, created_at,"
+        " updated_at) SELECT link_id, %s, %s, target, now(), now()"
+        " FROM unnest(%s::uuid[], %s::text[]) AS link (link_id, target)",
+        [owner_id, source_id, [uuid.uuid7() for _ in targets], targets],
+    )
+
+
+async def linking_notes(
+    conn: Conn, owner_id: uuid.UUID, targets: list[str], *, limit: int
+) -> list[tuple[NoteSummary, str]]:
+    """One's live notes with a link to one of `targets`, and that link."""
+    cursor = await conn.execute(
+        "SELECT n.id, n.folder_id, n.title, n.revision, n.updated_at, l.target"
+        " FROM note_links AS l JOIN notes AS n"
+        " ON n.owner_id = l.owner_id AND n.id = l.source_id"
+        " WHERE l.owner_id = %s AND l.target = ANY(%s) AND n.deleted_at IS NULL"
+        " ORDER BY lower(n.title), n.id LIMIT %s",
+        [owner_id, targets, limit],
+    )
+    return [(_summary(r[:5]), r[5]) for r in await cursor.fetchall()]
+
+
 # --- folders ---------------------------------------------------------------------
 
 

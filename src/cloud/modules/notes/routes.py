@@ -17,7 +17,7 @@ from starlette.staticfiles import StaticFiles
 
 from cloud.core import ui, web
 from cloud.core.auth import CurrentUser, current_user
-from cloud.modules.notes import markdown, screen, service
+from cloud.modules.notes import links, markdown, screen, service
 from cloud.modules.notes.errors import (
     FolderNotFoundError,
     InvalidNoteError,
@@ -26,7 +26,7 @@ from cloud.modules.notes.errors import (
     NoteConflictError,
     NoteNotFoundError,
 )
-from cloud.modules.notes.models import Note, Tree
+from cloud.modules.notes.models import Note, NoteSummary, Tree
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -91,10 +91,12 @@ async def note_page(request: Request) -> Response:
     async with screen.pool(request).connection() as conn:
         note = await _get(conn, user, note_id)
         tree = await service.tree(conn, user.id)
+        linked_from = await _backlinks(conn, user, note, tree)
     return _note(
         request,
         tree,
         note,
+        linked_from,
         title=note.title,
         body=note.body,
         folder_id=note.folder_id,
@@ -105,18 +107,36 @@ async def note_page(request: Request) -> Response:
 
 
 async def new_untitled(request: Request) -> Response:
-    """A new, empty note, opened at once: no form for its name first."""
+    """A new, empty note, opened at once: no form for its name first.
+
+    With a title (a [[link]] to a note that is not there yet) it gets that.
+    """
     user = current_user(request)
     if user is None:
         return screen.to_login()
-    form = await web.checked_form(request, max_fields=2)
+    form = await web.checked_form(request, max_fields=3)
     folder_id = screen.folder_id(screen.text(form, "folder_id"))
+    title = screen.text(form, "title")
     try:
+        if len(title) > service.MAX_TITLE_LENGTH:
+            raise InvalidNoteError("title too long")
         async with screen.pool(request).connection() as conn:
-            note = await service.create_untitled_note(
-                conn, user.id, folder_id=folder_id
-            )
-    except FolderNotFoundError, NameTakenError, LimitReachedError:
+            if title:
+                note = await service.create_note(
+                    conn, user.id, title=title, body="", folder_id=folder_id
+                )
+            else:
+                note = await service.create_untitled_note(
+                    conn, user.id, folder_id=folder_id
+                )
+    except (
+        InvalidNoteError,
+        FolderNotFoundError,
+        NameTakenError,
+        LimitReachedError,
+    ) as refused:
+        if screen.wants_json(request):
+            return screen.json({"error": _message(refused)}, 400)
         raise HTTPException(status_code=400) from None
     if screen.wants_json(request):
         return screen.json({"url": f"/notes/{note.id}"}, 201)
@@ -211,11 +231,13 @@ async def update(request: Request) -> Response:
     async with screen.pool(request).connection() as conn:
         current = await _get(conn, user, note_id)
         tree = await service.tree(conn, user.id)
+        linked_from = await _backlinks(conn, user, current, tree)
     # The page again, with the user's text: nothing typed is lost.
     return _note(
         request,
         tree,
         current,
+        linked_from,
         title=title,
         body=body,
         folder_id=folder_id,
@@ -309,6 +331,12 @@ async def _get(conn: service.Conn, user: CurrentUser, note_id: uuid.UUID) -> Not
         raise HTTPException(status_code=404) from None
 
 
+async def _backlinks(
+    conn: service.Conn, user: CurrentUser, note: Note, tree: Tree
+) -> list[NoteSummary]:
+    return await service.backlinks(conn, user.id, note, links.Resolver(tree))
+
+
 async def _note_form(request: Request) -> FormData:
     # csrf_token, title, body, folder_id and (when editing) revision.
     return await web.checked_form(request, max_fields=5, max_part_size=MAX_TEXT_PART)
@@ -383,6 +411,7 @@ def _note(
     request: Request,
     tree: Tree,
     note: Note,
+    linked_from: list[NoteSummary],
     *,
     title: str,
     body: str,
@@ -394,6 +423,12 @@ def _note(
     status: int = 200,
 ) -> Response:
     all_chains = screen.chains(tree)
+    html = None
+    if reading:
+        resolver = links.Resolver(tree)
+        html = markdown.render(
+            note.body, lambda key: resolver.resolve(key, note.folder_id)
+        )
     context = {
         "note": note,
         "title": title,
@@ -401,7 +436,12 @@ def _note(
         "folder_id": folder_id,
         "revision": revision,
         "reading": reading,
-        "html": markdown.render(note.body) if reading else None,
+        "html": html,
+        # Each with the folders it is in, as the path above a note shows.
+        "linked_from": [
+            (source, all_chains.get(source.folder_id, ()) if source.folder_id else ())
+            for source in linked_from
+        ],
         "chain": all_chains.get(note.folder_id, ()) if note.folder_id else (),
         "choices": screen.choices(all_chains),
         "saved": saved,

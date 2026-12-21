@@ -16,7 +16,7 @@ from psycopg.errors import UniqueViolation
 from psycopg.rows import TupleRow
 
 from cloud.core.audit import AuditEvent, Outcome, record
-from cloud.modules.notes import repo
+from cloud.modules.notes import markdown, repo
 from cloud.modules.notes.errors import (
     FolderConflictError,
     FolderNotEmptyError,
@@ -28,6 +28,7 @@ from cloud.modules.notes.errors import (
     NoteConflictError,
     NoteNotFoundError,
 )
+from cloud.modules.notes.links import Resolver
 from cloud.modules.notes.models import Folder, FolderNode, Note, NoteSummary, Tree
 
 type Conn = AsyncConnection[TupleRow]
@@ -45,6 +46,7 @@ MAX_NOTES = 10_000
 MAX_FOLDERS = 1_000
 MAX_FOLDER_DEPTH = 10
 UNTITLED = "Naamloos"
+MAX_BACKLINKS = 500
 
 # Control characters can hide text or act on a terminal that shows it.
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -74,6 +76,7 @@ async def create_note(
             note = await repo.insert_note(
                 conn, uuid.uuid7(), owner_id, folder_id, title, body
             )
+        await repo.replace_links(conn, owner_id, note.id, markdown.link_targets(body))
         await _audit(conn, "notes.created", owner_id, "note", note.id)
     return note
 
@@ -152,6 +155,7 @@ async def update_note(
             )
         if note is None:
             raise await _why_note_unchanged(conn, owner_id, note_id)
+        await repo.replace_links(conn, owner_id, note.id, markdown.link_targets(body))
         await _audit(conn, "notes.updated", owner_id, "note", note.id)
     return note
 
@@ -203,7 +207,28 @@ async def delete_note(
     async with conn.transaction():  # see _unique_name
         if not await repo.delete_note(conn, owner_id, note_id, base_revision):
             raise await _why_note_unchanged(conn, owner_id, note_id)
+        await repo.replace_links(conn, owner_id, note_id, [])
         await _audit(conn, "notes.deleted", owner_id, "note", note_id)
+
+
+async def backlinks(
+    conn: Conn, owner_id: uuid.UUID, note: Note, resolver: Resolver
+) -> list[NoteSummary]:
+    """One's notes with a [[link]] that names this note, by title.
+
+    A stored link only says what was written; whether it names this note
+    depends on where the linking note is, so each is resolved again.
+    """
+    keys = list(resolver.keys(note.id))
+    if not keys:
+        return []
+    candidates = await repo.linking_notes(conn, owner_id, keys, limit=MAX_BACKLINKS)
+    found: dict[uuid.UUID, NoteSummary] = {}
+    for source, target in candidates:
+        named = resolver.resolve(target, source.folder_id).note_id
+        if source.id != note.id and named == note.id:
+            found.setdefault(source.id, source)
+    return list(found.values())
 
 
 # --- folders ---------------------------------------------------------------------

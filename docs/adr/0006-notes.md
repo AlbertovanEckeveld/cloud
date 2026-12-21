@@ -98,6 +98,27 @@ wordt nooit stil overschreven.
   - De mappenpagina toont alleen nog wat erin zit.
   - Bewerken en verplaatsen gebeuren in één transactie: mislukt het
     verplaatsen, dan wordt ook de bewerking teruggedraaid.
+- **Links tussen notities** (N3a, `links.py`):
+  - `[[Titel]]`, `[[Titel|alias]]` en `[[Map/Titel]]`. Een `#kop` of
+    `^blok` erachter mag; de link wijst dan naar de notitie zelf.
+  - Welke notitie een link bedoelt, wordt bepaald bij het tonen:
+    `[[Map/Titel]]` is precies dat pad vanaf de top. `[[Titel]]` kiest
+    eerst de titel in de eigen map, en anders de enige met die titel.
+    Zijn er meer, dan is de link dubbelzinnig en zegt de pagina: schrijf
+    het pad.
+  - Opgeslagen in `note_links` als tekst (genormaliseerd, kleine letters),
+    niet als id: een link naar een notitie die er nog niet is, blijft zo
+    gewoon wachten. De lijst wordt bij elke save vervangen; links in code
+    tellen niet mee. Hooguit 500 per notitie.
+  - `note_links` wordt niet gesynct: een client leest dezelfde links uit
+    de tekst. Daarom zonder `revision` en `deleted_at`.
+  - "Gelinkt vanuit" zoekt links op de titel en het pad van de notitie, en
+    lost elke link opnieuw op vanuit de map van de notitie die linkt.
+  - Een link naar een notitie die er nog niet is, is een knop
+    (`static/notes/links.js`) die hem maakt, in de map van de link.
+    Daarvoor neemt `POST /notes/new` een optionele titel aan.
+  - Hernoemen of verplaatsen past links in andere notities nog niet aan
+    (N3c).
 - **Elke schrijvende functie in de service opent zelf een transactie.** Een
   `conn.transaction()` is alleen een savepoint als er al een transactie
   loopt. Op een verbinding zonder transactie start hij er zelf een en
