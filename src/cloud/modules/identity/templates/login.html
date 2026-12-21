@@ -1,8 +1,9 @@
 {% extends "plain.html" %}
+{% from "_components.html" import alert %}
 {% block title %}Inloggen{% endblock %}
 {% block content %}
   <h1>Inloggen</h1>
-  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  {% if error %}{% call alert("error") %}{{ error }}{% endcall %}{% endif %}
   <form method="post" action="/login">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <p>
@@ -13,9 +14,10 @@
       <label for="password">Wachtwoord</label>
       <input id="password" name="password" type="password" autocomplete="current-password" maxlength="256" required>
     </p>
-    <button type="submit">Inloggen</button>
+    <button type="submit" class="button-block">Inloggen</button>
   </form>
-  <p><button type="button" id="passkey-login">Inloggen met passkey</button></p>
-  <p id="passkey-login-status" role="status"></p>
+  <p class="divider">of</p>
+  <button type="button" id="passkey-login" class="button-secondary button-block">Inloggen met passkey</button>
+  <p id="passkey-login-status" class="hint" role="status"></p>
   <script src="/static/identity/passkey-login.js" defer></script>
 {% endblock %}

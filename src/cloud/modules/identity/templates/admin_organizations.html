@@ -1,33 +1,41 @@
 {% extends "base.html" %}
+{% from "_components.html" import alert, empty %}
 {% block title %}Organisaties{% endblock %}
 {% block content %}
-  <h1>Organisaties</h1>
-  <p><a href="/">Terug</a></p>
-  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  <header class="page-header">
+    <h1>Organisaties</h1>
+    <p class="page-intro">Alle organisaties op dit platform. De eigenaar beheert daarna
+      zelf de leden.</p>
+  </header>
+  {% if error %}{% call alert("error") %}{{ error }}{% endcall %}{% endif %}
   {% if organizations %}
-    <ul>
-      {% for org in organizations %}
-        <li>{{ org.name }} ({{ org.slug }})</li>
-      {% endfor %}
-    </ul>
+    <section class="card">
+      <ul class="item-list">
+        {% for org in organizations %}
+          <li><strong>{{ org.name }}</strong> <span class="item-meta">{{ org.slug }}</span></li>
+        {% endfor %}
+      </ul>
+    </section>
   {% else %}
-    <p>Er zijn nog geen organisaties.</p>
+    {% call empty() %}Er zijn nog geen organisaties.{% endcall %}
   {% endif %}
-  <h2>Nieuwe organisatie</h2>
-  <form method="post" action="/admin/organizations">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <p>
-      <label for="name">Naam</label>
-      <input id="name" name="name" autocomplete="off" maxlength="100" required>
-    </p>
-    <p>
-      <label for="slug">Korte naam (in adressen: a-z, 0-9 en '-')</label>
-      <input id="slug" name="slug" autocomplete="off" maxlength="40" required>
-    </p>
-    <p>
-      <label for="owner">Gebruikersnaam van de eigenaar</label>
-      <input id="owner" name="owner_username" autocomplete="off" maxlength="32" required>
-    </p>
-    <button type="submit">Aanmaken</button>
-  </form>
+  <section class="card">
+    <h2 class="card-title">Nieuwe organisatie</h2>
+    <form method="post" action="/admin/organizations">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <p>
+        <label for="name">Naam</label>
+        <input id="name" name="name" autocomplete="off" maxlength="100" required>
+      </p>
+      <p>
+        <label for="slug">Korte naam (in adressen: a-z, 0-9 en '-')</label>
+        <input id="slug" name="slug" autocomplete="off" maxlength="40" required>
+      </p>
+      <p>
+        <label for="owner">Gebruikersnaam van de eigenaar</label>
+        <input id="owner" name="owner_username" autocomplete="off" maxlength="32" required>
+      </p>
+      <button type="submit">Aanmaken</button>
+    </form>
+  </section>
 {% endblock %}

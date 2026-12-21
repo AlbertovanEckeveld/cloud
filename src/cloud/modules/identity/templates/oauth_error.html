@@ -1,8 +1,9 @@
 {% extends "plain.html" %}
+{% from "_components.html" import alert %}
 {% block title %}Inloggen bij een app{% endblock %}
 {% block content %}
   <h1>Inloggen bij deze app lukt niet</h1>
-  <p>De app vroeg iets wat niet klopt of niet is toegestaan. Probeer het
-    opnieuw vanuit de app, of vraag de beheerder om hulp.</p>
+  {% call alert("error") %}De app vroeg iets wat niet klopt of niet is toegestaan.{% endcall %}
+  <p>Probeer het opnieuw vanuit de app, of vraag de beheerder om hulp.</p>
   <p><a href="/">Naar de startpagina</a></p>
 {% endblock %}

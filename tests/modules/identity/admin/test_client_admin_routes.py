@@ -559,8 +559,11 @@ async def test_the_list_is_grouped_by_organization(
 
     page = (await client.get("/admin/clients")).body.decode()
 
-    heading = page.index(f"<h2>{family.name}</h2>")
-    assert page.index(name, heading) < page.index("<h2>Nieuwe app</h2>")
+    # Headings may carry a class (styling); the text is what counts.
+    heading = re.search(rf"<h2[^>]*>{family.name}</h2>", page)
+    new_app = re.search(r"<h2[^>]*>Nieuwe app</h2>", page)
+    assert heading is not None and new_app is not None
+    assert heading.end() < page.index(name, heading.end()) < new_app.start()
 
 
 @pytest.mark.asyncio

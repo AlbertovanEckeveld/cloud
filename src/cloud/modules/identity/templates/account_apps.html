@@ -1,30 +1,35 @@
 {% extends "base.html" %}
+{% from "_components.html" import empty %}
+{% from "_icon.html" import icon %}
 {% block title %}Apps met toegang{% endblock %}
 {% block content %}
-  <h1>Apps met toegang</h1>
-  <p><a href="/">Terug</a></p>
-  <p>Deze apps kunnen bij je account, ook als je niet bent ingelogd, of hoeven
-    je niet opnieuw om toestemming te vragen. Trek je de toegang in, dan moet je
-    bij die app opnieuw inloggen en opnieuw toestemming geven.</p>
+  <header class="page-header">
+    <h1>Apps met toegang</h1>
+    <p class="page-intro">Deze apps kunnen bij je account, ook als je niet bent ingelogd, of hoeven
+      je niet opnieuw om toestemming te vragen. Trek je de toegang in, dan moet je
+      bij die app opnieuw inloggen en opnieuw toestemming geven.</p>
+  </header>
   {% for app in apps %}
-    <h2>{{ app.client_name }}</h2>
-    <ul>
-      {% for scope, text in scope_text.items() %}
-        {% if scope in app.scope %}<li>{{ text }}</li>{% endif %}
-      {% endfor %}
-    </ul>
-    <p>Sinds {{ app.since.strftime("%d-%m-%Y") }}
-      {%- if app.last_used %}, laatst gebruikt
-        {{ app.last_used.strftime("%d-%m-%Y %H:%M") }}{% endif %}
-      {%- if app.devices > 1 %}, op {{ app.devices }} apparaten{% endif %}.</p>
-    {% if app.consent_until %}
-      <p>Toestemming onthouden tot {{ app.consent_until.strftime("%d-%m-%Y") }}.</p>
-    {% endif %}
-    <form method="post" action="/account/apps/{{ app.client_id }}/withdraw">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button type="submit">Toegang intrekken</button>
-    </form>
+    <section class="card">
+      <h2 class="card-title">{{ app.client_name }}</h2>
+      <ul class="check-list">
+        {% for scope, text in scope_text.items() %}
+          {% if scope in app.scope %}<li>{{ icon("check") }}<span>{{ text }}</span></li>{% endif %}
+        {% endfor %}
+      </ul>
+      <p class="item-meta">Sinds {{ app.since.strftime("%d-%m-%Y") }}
+        {%- if app.last_used %}, laatst gebruikt
+          {{ app.last_used.strftime("%d-%m-%Y %H:%M") }}{% endif %}
+        {%- if app.devices > 1 %}, op {{ app.devices }} apparaten{% endif %}.
+      {% if app.consent_until %}
+        Toestemming onthouden tot {{ app.consent_until.strftime("%d-%m-%Y") }}.
+      {% endif %}</p>
+      <form method="post" action="/account/apps/{{ app.client_id }}/withdraw">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="button-danger">Toegang intrekken</button>
+      </form>
+    </section>
   {% else %}
-    <p>Geen enkele app heeft nu toegang tot je account.</p>
+    {% call empty() %}Geen enkele app heeft nu toegang tot je account.{% endcall %}
   {% endfor %}
 {% endblock %}

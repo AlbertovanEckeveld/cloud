@@ -1,57 +1,68 @@
 {% extends "base.html" %}
+{% from "_components.html" import alert, back_link %}
 {% block title %}{{ user.username }}{% endblock %}
 {% block content %}
-  <h1>{{ user.display_name }}</h1>
-  <p><a href="/admin/users">Alle gebruikers</a></p>
-  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
-  <ul>
-    <li>Gebruikersnaam: {{ user.username }}</li>
-    <li>Status: {{ "actief" if user.status == "active" else "uitgeschakeld" }}</li>
-    <li>Rol: {{ "beheerder" if user.is_platform_admin else "gebruiker" }}</li>
-    <li>Tweestapsverificatie: {{ "aan" if has_mfa else "uit" }}</li>
-  </ul>
+  <header class="page-header">
+    {{ back_link("/admin/users", "Alle gebruikers") }}
+    <h1>{{ user.display_name }}</h1>
+  </header>
+  {% if error %}{% call alert("error") %}{{ error }}{% endcall %}{% endif %}
+  <section class="card">
+    <dl class="details">
+      <dt>Gebruikersnaam</dt><dd>{{ user.username }}</dd>
+      <dt>Status</dt><dd><span class="badge{% if user.status == 'active' %} badge-primary{% endif %}">{{ "actief" if user.status == "active" else "uitgeschakeld" }}</span></dd>
+      <dt>Rol</dt><dd>{{ "beheerder" if user.is_platform_admin else "gebruiker" }}</dd>
+      <dt>Tweestapsverificatie</dt><dd>{{ "aan" if has_mfa else "uit" }}</dd>
+    </dl>
+  </section>
   {% if is_self %}
     <p>Dit ben jij. Je eigen account beheer je via
       <a href="/account/mfa">tweestapsverificatie</a>.</p>
   {% else %}
-    <p>Elke actie hieronder vraagt je eigen wachtwoord.</p>
-    <h2>{{ "Uitschakelen" if user.status == "active" else "Inschakelen" }}</h2>
-    {% if user.status == "active" %}<p>De gebruiker wordt overal uitgelogd en kan niet meer inloggen.</p>{% endif %}
-    <form method="post" action="/admin/users/{{ user.id }}/status">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <input type="hidden" name="status" value="{{ 'disabled' if user.status == 'active' else 'active' }}">
-      <p>
-        <label for="status-admin-password">Je wachtwoord</label>
-        <input id="status-admin-password" name="admin_password" type="password" autocomplete="current-password" maxlength="256" required>
-      </p>
-      <button type="submit">{{ "Uitschakelen" if user.status == "active" else "Inschakelen" }}</button>
-    </form>
-    <h2>Nieuw wachtwoord</h2>
-    <p>De gebruiker wordt overal uitgelogd.</p>
-    <form method="post" action="/admin/users/{{ user.id }}/password">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <p>
-        <label for="new-password">Nieuw wachtwoord (minstens 12 tekens)</label>
-        <input id="new-password" name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required>
-      </p>
-      <p>
-        <label for="password-admin-password">Je eigen wachtwoord</label>
-        <input id="password-admin-password" name="admin_password" type="password" autocomplete="current-password" maxlength="256" required>
-      </p>
-      <button type="submit">Wachtwoord instellen</button>
-    </form>
-    {% if has_mfa %}
-      <h2>Tweestapsverificatie resetten</h2>
-      <p>Voor een verloren telefoon: de app, de herstelcodes en alle passkeys
-        worden verwijderd en de gebruiker wordt overal uitgelogd.</p>
-      <form method="post" action="/admin/users/{{ user.id }}/mfa-reset">
+    <p class="hint">Elke actie hieronder vraagt je eigen wachtwoord.</p>
+    <section class="card{% if user.status == 'active' %} card-danger{% endif %}">
+      <h2 class="card-title">{{ "Uitschakelen" if user.status == "active" else "Inschakelen" }}</h2>
+      {% if user.status == "active" %}<p>De gebruiker wordt overal uitgelogd en kan niet meer inloggen.</p>{% endif %}
+      <form method="post" action="/admin/users/{{ user.id }}/status">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="status" value="{{ 'disabled' if user.status == 'active' else 'active' }}">
+        <p>
+          <label for="status-admin-password">Je wachtwoord</label>
+          <input id="status-admin-password" name="admin_password" type="password" autocomplete="current-password" maxlength="256" required>
+        </p>
+        <button type="submit"{% if user.status == "active" %} class="button-danger"{% endif %}>{{ "Uitschakelen" if user.status == "active" else "Inschakelen" }}</button>
+      </form>
+    </section>
+    <section class="card">
+      <h2 class="card-title">Nieuw wachtwoord</h2>
+      <p>De gebruiker wordt overal uitgelogd.</p>
+      <form method="post" action="/admin/users/{{ user.id }}/password">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <p>
-          <label for="mfa-admin-password">Je wachtwoord</label>
-          <input id="mfa-admin-password" name="admin_password" type="password" autocomplete="current-password" maxlength="256" required>
+          <label for="new-password">Nieuw wachtwoord (minstens 12 tekens)</label>
+          <input id="new-password" name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required>
         </p>
-        <button type="submit">Resetten</button>
+        <p>
+          <label for="password-admin-password">Je eigen wachtwoord</label>
+          <input id="password-admin-password" name="admin_password" type="password" autocomplete="current-password" maxlength="256" required>
+        </p>
+        <button type="submit">Wachtwoord instellen</button>
       </form>
+    </section>
+    {% if has_mfa %}
+      <section class="card card-danger">
+        <h2 class="card-title">Tweestapsverificatie resetten</h2>
+        <p>Voor een verloren telefoon: de app, de herstelcodes en alle passkeys
+          worden verwijderd en de gebruiker wordt overal uitgelogd.</p>
+        <form method="post" action="/admin/users/{{ user.id }}/mfa-reset">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <p>
+            <label for="mfa-admin-password">Je wachtwoord</label>
+            <input id="mfa-admin-password" name="admin_password" type="password" autocomplete="current-password" maxlength="256" required>
+          </p>
+          <button type="submit" class="button-danger">Resetten</button>
+        </form>
+      </section>
     {% endif %}
   {% endif %}
 {% endblock %}

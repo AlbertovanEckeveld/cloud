@@ -1,17 +1,18 @@
 {% extends "plain.html" %}
+{% from "_icon.html" import icon %}
 {% block title %}Toestemming{% endblock %}
 {% block content %}
   <h1>{{ client_name }} wil inloggen met je account</h1>
   <p>De app krijgt dan:</p>
-  <ul>
-    {% for scope in scopes %}<li>{{ scope }}</li>{% endfor %}
+  <ul class="check-list">
+    {% for scope in scopes %}<li>{{ icon("check") }}<span>{{ scope }}</span></li>{% endfor %}
   </ul>
   <p>Je wachtwoord krijgt de app nooit te zien.</p>
-  <p>Sta je het toe, dan vraagt de app dit een jaar lang niet opnieuw. Je kunt
+  <p class="hint">Sta je het toe, dan vraagt de app dit een jaar lang niet opnieuw. Je kunt
     het altijd intrekken bij <a href="/account/apps">Apps met toegang</a>.</p>
-  <form method="post" action="/authorize?{{ query }}">
+  <form method="post" action="/authorize?{{ query }}" class="actions">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button type="submit" name="decision" value="allow">Toestaan</button>
-    <button type="submit" name="decision" value="deny">Weigeren</button>
+    <button type="submit" name="decision" value="deny" class="button-secondary">Weigeren</button>
   </form>
 {% endblock %}

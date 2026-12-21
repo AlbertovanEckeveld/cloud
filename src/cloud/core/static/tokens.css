@@ -48,10 +48,13 @@
   --success: light-dark(#238560, #5BC49A);
   --warning: light-dark(#9D6C1E, #E9B35E);
   --danger: light-dark(#D04550, #F08088);
+  --danger-hover: light-dark(#B93A44, #F49AA0);
   --danger-foreground: light-dark(#FFFFFF, #142239);
   --info: light-dark(#296BCD, #70A5F0);
 
   --focus-ring: light-dark(#5390E3, #91B8EF);
+  /* A QR code must stay dark on light in both themes, for every camera. */
+  --qr-background: #FFFFFF;
 
   /* Spacing */
   --space-xs: 4px;

@@ -128,6 +128,7 @@ PAIRS = [
     ("warning", "surface", TEXT),
     ("danger", "surface", TEXT),
     ("danger-foreground", "danger", TEXT),
+    ("danger-foreground", "danger-hover", TEXT),
     ("input-border", "surface", NON_TEXT),
     ("focus-ring", "background", NON_TEXT),
     ("focus-ring", "surface", NON_TEXT),
@@ -231,3 +232,10 @@ def test_every_icon_used_is_in_the_sprite() -> None:
     used = {item.icon for group in NAV for item in group.items}
     assert used <= ids
     assert {"cloud", "menu", "x", "log-out", "circle-user"} <= ids  # the shell
+
+
+@pytest.mark.parametrize("sheet", ["base.css", "shell.css", "components.css"])
+def test_colours_only_come_from_the_tokens(sheet: str) -> None:
+    # A colour of its own would skip the contrast check and one theme.
+    css = (ui.STATIC_DIR / sheet).read_text()
+    assert re.findall(r"#[0-9A-Fa-f]{3,8}\b|\brgba?\(|\bhsla?\(", css) == []

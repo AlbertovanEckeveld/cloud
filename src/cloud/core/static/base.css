@@ -76,6 +76,14 @@ pre {
   font-size: var(--text-secondary);
 }
 
+code {
+  padding: 1px var(--space-xs);
+  background: var(--surface-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+}
+
 a {
   color: var(--primary);
   text-underline-offset: 2px;
@@ -114,7 +122,7 @@ textarea {
   display: block;
   width: 100%;
   max-width: var(--container-narrow);
-  margin-bottom: var(--space-lg);
+  margin: 0;
   padding: var(--space-sm) var(--space-md);
   background: var(--surface);
   border: 1px solid var(--input-border);

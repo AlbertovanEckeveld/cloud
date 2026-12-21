@@ -1,78 +1,96 @@
 {% extends "base.html" %}
+{% from "_components.html" import alert, empty %}
 {% block title %}Tweestapsverificatie{% endblock %}
 {% block content %}
-  <h1>Tweestapsverificatie</h1>
-  {% if required %}<p role="alert">Als beheerder moet je tweestapsverificatie
-    instellen voordat je verder kunt.</p>{% endif %}
-  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  <header class="page-header">
+    <h1>Tweestapsverificatie</h1>
+    <p class="page-intro">Een tweede stap naast je wachtwoord: een code uit een app,
+      of een passkey.</p>
+  </header>
+  {% if required %}{% call alert("warning") %}Als beheerder moet je tweestapsverificatie
+    instellen voordat je verder kunt.{% endcall %}{% endif %}
+  {% if error %}{% call alert("error") %}{{ error }}{% endcall %}{% endif %}
+
+  <section class="card">
+    <h2 class="card-title">Authenticator-app</h2>
+    {% if active %}
+      <p><span class="badge badge-primary">Aan</span> Tweestapsverificatie staat aan.</p>
+      <p>Je hebt nog {{ codes_left }} herstelcodes.</p>
+      <h3>Nieuwe herstelcodes</h3>
+      <p>De oude codes werken daarna niet meer.</p>
+      <form method="post" action="/account/mfa/recovery-codes">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <p>
+          <label for="password">Je wachtwoord</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" maxlength="256" required>
+        </p>
+        <button type="submit" class="button-secondary">Nieuwe codes maken</button>
+      </form>
+    {% else %}
+      <p><span class="badge">Uit</span> Tweestapsverificatie staat uit. Met een
+        authenticator-app op je telefoon is je account ook veilig als iemand je
+        wachtwoord kent.</p>
+      <form method="post" action="/account/mfa/setup">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit">Instellen</button>
+      </form>
+    {% endif %}
+  </section>
+
   {% if active %}
-    <p>Tweestapsverificatie staat aan.</p>
-    <p>Je hebt nog {{ codes_left }} herstelcodes.</p>
-    <h2>Nieuwe herstelcodes</h2>
-    <p>De oude codes werken daarna niet meer.</p>
-    <form method="post" action="/account/mfa/recovery-codes">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <p>
-        <label for="password">Je wachtwoord</label>
-        <input id="password" name="password" type="password" autocomplete="current-password" maxlength="256" required>
-      </p>
-      <button type="submit">Nieuwe codes maken</button>
-    </form>
-    <h2>Uitzetten</h2>
-    <form method="post" action="/account/mfa/disable">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <p>
-        <label for="disable-password">Je wachtwoord</label>
-        <input id="disable-password" name="password" type="password" autocomplete="current-password" maxlength="256" required>
-      </p>
-      <p>
-        <label for="disable-code">Code uit de app of een herstelcode</label>
-        <input id="disable-code" name="code" autocomplete="one-time-code" maxlength="24" required>
-      </p>
-      <button type="submit">Tweestapsverificatie uitzetten</button>
-    </form>
-  {% else %}
-    <p>Tweestapsverificatie staat uit. Met een authenticator-app op je telefoon
-      is je account ook veilig als iemand je wachtwoord kent.</p>
-    <form method="post" action="/account/mfa/setup">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button type="submit">Instellen</button>
-    </form>
+    <section class="card card-danger">
+      <h2 class="card-title">Uitzetten</h2>
+      <form method="post" action="/account/mfa/disable">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <p>
+          <label for="disable-password">Je wachtwoord</label>
+          <input id="disable-password" name="password" type="password" autocomplete="current-password" maxlength="256" required>
+        </p>
+        <p>
+          <label for="disable-code">Code uit de app of een herstelcode</label>
+          <input id="disable-code" name="code" autocomplete="one-time-code" maxlength="24" required>
+        </p>
+        <button type="submit" class="button-danger">Tweestapsverificatie uitzetten</button>
+      </form>
+    </section>
   {% endif %}
-  <h2>Passkeys</h2>
-  <p>Met een passkey log je in met je vingerafdruk, gezicht of pincode van je
-    apparaat, zonder wachtwoord. Een nagemaakte site kan hem niet gebruiken.</p>
-  {% if passkeys %}
-    <ul>
-      {% for passkey in passkeys %}
-        <li>
-          {{ passkey.name }}
-          <form method="post" action="/account/passkeys/remove">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <input type="hidden" name="passkey_id" value="{{ passkey.id }}">
-            <label for="remove-{{ passkey.id }}">Je wachtwoord</label>
-            <input id="remove-{{ passkey.id }}" name="password" type="password" autocomplete="current-password" maxlength="256" required>
-            <button type="submit">Verwijderen</button>
-          </form>
-        </li>
-      {% endfor %}
-    </ul>
-  {% else %}
-    <p>Je hebt nog geen passkeys.</p>
-  {% endif %}
-  <form id="passkey-form">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <p>
-      <label for="passkey-name">Naam (bijvoorbeeld "Laptop")</label>
-      <input id="passkey-name" name="name" maxlength="50" required>
-    </p>
-    <p>
-      <label for="passkey-password">Je wachtwoord</label>
-      <input id="passkey-password" name="password" type="password" autocomplete="current-password" maxlength="256" required>
-    </p>
-    <button type="submit">Passkey toevoegen</button>
-  </form>
-  <p id="passkey-status" role="status"></p>
+
+  <section class="card">
+    <h2 class="card-title">Passkeys</h2>
+    <p>Met een passkey log je in met je vingerafdruk, gezicht of pincode van je
+      apparaat, zonder wachtwoord. Een nagemaakte site kan hem niet gebruiken.</p>
+    {% if passkeys %}
+      <ul class="item-list">
+        {% for passkey in passkeys %}
+          <li>
+            <strong>{{ passkey.name }}</strong>
+            <form method="post" action="/account/passkeys/remove" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="passkey_id" value="{{ passkey.id }}">
+              <label for="remove-{{ passkey.id }}">Je wachtwoord</label>
+              <input id="remove-{{ passkey.id }}" name="password" type="password" autocomplete="current-password" maxlength="256" required>
+              <button type="submit" class="button-danger">Verwijderen</button>
+            </form>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      {% call empty() %}Je hebt nog geen passkeys.{% endcall %}
+    {% endif %}
+    <h3>Passkey toevoegen</h3>
+    <form id="passkey-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <p>
+        <label for="passkey-name">Naam (bijvoorbeeld "Laptop")</label>
+        <input id="passkey-name" name="name" maxlength="50" required>
+      </p>
+      <p>
+        <label for="passkey-password">Je wachtwoord</label>
+        <input id="passkey-password" name="password" type="password" autocomplete="current-password" maxlength="256" required>
+      </p>
+      <button type="submit">Passkey toevoegen</button>
+    </form>
+    <p id="passkey-status" class="hint" role="status"></p>
+  </section>
   <script src="/static/identity/passkeys.js" defer></script>
-  <p><a href="/">Terug</a></p>
 {% endblock %}

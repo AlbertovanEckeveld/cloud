@@ -67,6 +67,19 @@ met een licht, donker en systeemthema. De CSP is streng
   - Een test borgt dat er geen script, links of event handlers in de
     sprite staan.
 
+- **Componenten** in `static/components.css`, met een paar macro's in
+  `templates/_components.html` (`alert`, `back_link`, `empty`).
+  - Stijlen voor paginakop, kaart (ook een "gevarenkaart"), tegels,
+    knoppen (secundair en gevaar), inline-formulieren, meldingen, lege
+    toestanden, lijsten met acties, label-waardeparen, badges en tabellen.
+  - Een foutmelding of waarschuwing krijgt `role="alert"`, de rest
+    `role="status"`.
+  - Een melding heeft altijd een icoon en woorden, nooit alleen kleur.
+- **Kleuren alleen uit `tokens.css`.** Een test faalt zodra er elders een
+  kleur staat, zodat geen kleur de contrastcontrole of een van de twee
+  thema's overslaat. De QR-code houdt in beide thema's een witte
+  achtergrond (`--qr-background`), zodat elke camera hem leest.
+
 ## Gevolgen
 
 - Een nieuwe module krijgt de layout met `ui.templates_for(...)`.

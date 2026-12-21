@@ -1,16 +1,25 @@
 {% extends "base.html" %}
 {% from "_roles.html" import role_name %}
+{% from "_components.html" import empty %}
 {% block title %}Mijn organisaties{% endblock %}
 {% block content %}
-  <h1>Mijn organisaties</h1>
-  <p><a href="/">Terug</a></p>
+  <header class="page-header">
+    <h1>Mijn organisaties</h1>
+    <p class="page-intro">De organisaties waar je lid van bent, met je rol.</p>
+  </header>
   {% if memberships %}
-    <ul>
-      {% for m in memberships %}
-        <li><a href="/organizations/{{ m.organization.slug }}">{{ m.organization.name }}</a> ({{ m.organization.slug }}): {{ role_name(m.role) }}</li>
-      {% endfor %}
-    </ul>
+    <section class="card">
+      <ul class="item-list">
+        {% for m in memberships %}
+          <li>
+            <span><a href="/organizations/{{ m.organization.slug }}">{{ m.organization.name }}</a>
+              <span class="item-meta">{{ m.organization.slug }}</span></span>
+            <span class="badge">{{ role_name(m.role) }}</span>
+          </li>
+        {% endfor %}
+      </ul>
+    </section>
   {% else %}
-    <p>Je bent nog geen lid van een organisatie.</p>
+    {% call empty() %}Je bent nog geen lid van een organisatie.{% endcall %}
   {% endif %}
 {% endblock %}
