@@ -1,0 +1,391 @@
+/* The app shell: sidebar, topbar and workspace; and the plain layout for
+   pages outside the app. Only tokens from tokens.css.
+
+   Widths: from 1024px the full sidebar; from 720px only its icons; below
+   that a drawer. The drawer is a native popover: no script, Escape and a
+   click outside close it. */
+
+.icon {
+  width: var(--icon-size);
+  height: var(--icon-size);
+  flex: none;
+}
+
+.skip-link {
+  position: absolute;
+  top: calc(-1 * var(--space-3xl));
+  left: var(--space-lg);
+  z-index: var(--z-skip-link);
+  padding: var(--space-sm) var(--space-lg);
+  background: var(--surface-elevated);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+}
+
+.skip-link:focus {
+  top: var(--space-lg);
+}
+
+.shell {
+  display: flex;
+  min-height: 100vh;
+}
+
+.workspace {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.workspace main {
+  width: 100%;
+}
+
+/* --- Buttons of the shell ------------------------------------------------------- */
+
+.icon-button {
+  justify-content: center;
+  min-width: 36px;
+  padding: var(--space-sm);
+  background: transparent;
+  color: var(--foreground-secondary);
+}
+
+.icon-button:hover {
+  background: var(--surface-secondary);
+  color: var(--foreground);
+}
+
+.icon-button:active {
+  background: var(--primary-subtle);
+}
+
+/* --- Sidebar ------------------------------------------------------------------ */
+
+.sidebar {
+  /* Undo the browser's popover look: the same element is the sidebar. */
+  margin: 0;
+  padding: var(--space-lg) var(--space-md);
+  border: 0;
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--foreground);
+  flex-direction: column;
+  gap: var(--space-xl);
+  overflow-y: auto;
+}
+
+.sidebar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  padding: var(--space-xs) var(--space-md);
+  color: var(--foreground);
+  font-size: var(--text-card-title);
+  font-weight: var(--weight-semibold);
+  text-decoration: none;
+}
+
+.brand .icon {
+  width: 24px;
+  height: 24px;
+  color: var(--primary);
+}
+
+.nav-heading {
+  margin: 0 0 var(--space-xs);
+  padding: 0 var(--space-md);
+  color: var(--muted);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.nav-group ul {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nav-group a {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-md);
+  color: var(--foreground-secondary);
+  font-weight: var(--weight-medium);
+  text-decoration: none;
+  transition: background-color var(--duration-fast) var(--easing);
+}
+
+.nav-group a:hover {
+  background: var(--surface-secondary);
+  color: var(--foreground);
+}
+
+/* The current page: background, colour and a bar, so never colour alone. */
+.nav-group a[aria-current="page"] {
+  background: var(--primary-subtle);
+  color: var(--primary);
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+
+/* --- Topbar --------------------------------------------------------------------- */
+
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-topbar);
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  height: var(--topbar-height);
+  padding: 0 var(--space-xl);
+  background: var(--background);
+  border-bottom: 1px solid var(--border);
+}
+
+.topbar-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--text-card-title);
+  font-weight: var(--weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --- Account menu: under the name in the topbar ----------------------------------- */
+
+.account-button {
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  background: transparent;
+  border-color: transparent;
+  color: var(--foreground-secondary);
+}
+
+.account-button:hover,
+.account-button:has(+ .account-menu:popover-open) {
+  background: var(--surface-secondary);
+  color: var(--foreground);
+}
+
+.account-name {
+  max-width: 16em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* In the top layer, so no z-index; fixed under the topbar, which is sticky. */
+.account-menu {
+  position: fixed;
+  inset: auto;
+  top: calc(var(--topbar-height) - var(--space-xs));
+  right: var(--space-xl);
+  width: max-content;
+  min-width: 220px;
+  max-width: calc(100vw - 2 * var(--space-lg));
+  margin: 0;
+  padding: var(--space-sm);
+  background: var(--surface-elevated);
+  color: var(--foreground);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+}
+
+.account-menu-name {
+  margin: 0;
+  padding: var(--space-sm) var(--space-md);
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-menu ul {
+  margin: 0;
+  padding: 0 0 var(--space-xs);
+  list-style: none;
+  border-bottom: 1px solid var(--border);
+}
+
+.account-menu form {
+  margin: 0;
+  padding-top: var(--space-xs);
+}
+
+.account-menu a,
+.account-menu button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  width: 100%;
+  padding: var(--space-sm) var(--space-md);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-md);
+  color: var(--foreground-secondary);
+  font-weight: var(--weight-medium);
+  text-align: left;
+  text-decoration: none;
+}
+
+.account-menu a:hover,
+.account-menu button:hover {
+  background: var(--surface-secondary);
+  color: var(--foreground);
+}
+
+/* The current page: colour and a bar, as in the sidebar. */
+.account-menu a[aria-current="page"] {
+  background: var(--primary-subtle);
+  color: var(--primary);
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+
+/* --- Widths --------------------------------------------------------------------- */
+
+@media (min-width: 720px) {
+  .sidebar {
+    position: sticky;
+    inset: auto;
+    top: 0;
+    display: flex;
+    flex: none;
+    width: var(--sidebar-width);
+    height: 100vh;
+  }
+
+  .menu-button,
+  .sidebar-close {
+    display: none;
+  }
+}
+
+@media (min-width: 720px) and (max-width: 1023.98px) {
+  .sidebar {
+    width: var(--sidebar-collapsed);
+    padding-inline: var(--space-sm);
+  }
+
+  .brand,
+  .nav-group a {
+    justify-content: center;
+  }
+
+  /* Hidden from sight only: screen readers still read the labels. */
+  .sidebar .nav-label,
+  .nav-heading {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 719.98px) {
+  .sidebar:popover-open {
+    position: fixed;
+    inset: 0 auto 0 0;
+    display: flex;
+    width: var(--drawer-width);
+    height: 100%;
+    box-shadow: var(--shadow-md);
+  }
+
+  .sidebar::backdrop {
+    background: var(--overlay);
+  }
+
+  .topbar {
+    padding: 0 var(--space-lg);
+  }
+
+  .account-menu {
+    right: var(--space-lg);
+  }
+
+  .account-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .workspace main {
+    padding: var(--space-xl) var(--space-lg);
+  }
+}
+
+/* --- Plain layout: login, consent ----------------------------------------------- */
+
+.plain {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-xl);
+  max-width: none;
+  min-height: 100vh;
+  padding: var(--space-xl) var(--space-lg);
+}
+
+.plain-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  margin: 0;
+  font-size: var(--text-section-title);
+  font-weight: var(--weight-semibold);
+}
+
+.plain-brand .icon {
+  width: 28px;
+  height: 28px;
+  color: var(--primary);
+}
+
+.plain-card {
+  width: 100%;
+  max-width: var(--container-narrow);
+  padding: var(--space-2xl);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-md);
+}
+
+.plain-card h1 {
+  font-size: var(--text-section-title);
+}
+
+.plain-card input:not([type="checkbox"], [type="radio"], [type="hidden"]) {
+  max-width: none;
+}
+
+@media (max-width: 719.98px) {
+  .plain-card {
+    padding: var(--space-xl);
+  }
+}

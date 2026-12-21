@@ -1,0 +1,431 @@
+/* Shared components (docs/frontend-design.md, section 7). Only tokens from
+   tokens.css. Classes, not page-specific rules: every module uses these. */
+
+/* --- Page header ---------------------------------------------------------------- */
+
+.page-header {
+  margin-bottom: var(--space-xl);
+}
+
+.page-header h1 {
+  margin-bottom: var(--space-sm);
+}
+
+.page-intro {
+  max-width: 65ch;
+  margin: 0;
+  color: var(--foreground-secondary);
+}
+
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  margin-bottom: var(--space-md);
+  color: var(--foreground-secondary);
+  font-size: var(--text-secondary);
+  text-decoration: none;
+}
+
+.back-link .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.back-link:hover {
+  color: var(--primary);
+}
+
+/* --- Cards ------------------------------------------------------------------------ */
+
+.card {
+  margin-bottom: var(--space-lg);
+  padding: var(--space-xl);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+
+.card > h2:first-child,
+.card > h3:first-child {
+  margin-top: 0;
+  margin-bottom: var(--space-sm);
+}
+
+.card > :last-child {
+  margin-bottom: 0;
+}
+
+.card > h3:not(:first-child) {
+  margin-top: var(--space-xl);
+}
+
+.card-title {
+  font-size: var(--text-card-title);
+}
+
+/* The section of an irreversible action: a quiet sign, the button says more. */
+.card-danger {
+  border-color: var(--danger);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: var(--space-lg);
+  margin-bottom: var(--space-xl);
+}
+
+/* A card that is one link, as on the start page. */
+.tile {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding: var(--space-xl);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  color: var(--foreground);
+  text-decoration: none;
+  transition:
+    border-color var(--duration-fast) var(--easing),
+    box-shadow var(--duration-fast) var(--easing);
+}
+
+.tile:hover {
+  color: var(--foreground);
+  border-color: var(--primary);
+  box-shadow: var(--shadow-md);
+}
+
+.tile .icon {
+  width: 24px;
+  height: 24px;
+  margin-bottom: var(--space-sm);
+  color: var(--primary);
+}
+
+.tile strong {
+  font-size: var(--text-card-title);
+  font-weight: var(--weight-semibold);
+}
+
+.tile span {
+  color: var(--foreground-secondary);
+  font-size: var(--text-secondary);
+}
+
+.section-title {
+  margin: var(--space-2xl) 0 var(--space-md);
+  color: var(--foreground-secondary);
+  font-size: var(--text-secondary);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* --- Buttons ------------------------------------------------------------------ */
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.button-secondary {
+  background: var(--surface);
+  color: var(--foreground);
+  border-color: var(--input-border);
+}
+
+.button-secondary:hover {
+  background: var(--surface-secondary);
+  border-color: var(--primary);
+}
+
+.button-secondary:active {
+  background: var(--primary-subtle);
+}
+
+.button-danger {
+  background: var(--danger);
+  color: var(--danger-foreground);
+}
+
+.button-danger:hover,
+.button-danger:active {
+  background: var(--danger-hover);
+}
+
+.button-block {
+  justify-content: center;
+  width: 100%;
+}
+
+/* --- Forms --------------------------------------------------------------------- */
+
+form > p,
+.field {
+  margin: 0 0 var(--space-lg);
+}
+
+.hint {
+  margin: var(--space-xs) 0 0;
+  color: var(--muted);
+  font-size: var(--text-caption);
+}
+
+fieldset label {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-sm);
+  margin-bottom: var(--space-sm);
+}
+
+fieldset label input {
+  margin: 3px 0 0;
+}
+
+/* A form on one row: a field and its button (stacked on small screens). */
+.inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-sm);
+  margin: 0;
+}
+
+.inline-form label {
+  flex-basis: 100%;
+  margin-bottom: 0;
+}
+
+.inline-form input:not([type="hidden"]) {
+  flex: 1 1 200px;
+  width: auto;
+}
+
+/* A choice keeps its natural width, so it stays next to its button. */
+.inline-form select {
+  flex: 0 1 auto;
+  width: auto;
+}
+
+.inline-form button {
+  flex: none;
+}
+
+/* "of" between two ways to do the same, such as two ways to log in. */
+.divider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  margin: var(--space-lg) 0;
+  color: var(--muted);
+  font-size: var(--text-caption);
+}
+
+.divider::before,
+.divider::after {
+  flex: 1;
+  border-top: 1px solid var(--border);
+  content: "";
+}
+
+/* --- Messages ------------------------------------------------------------------ */
+
+.alert {
+  display: flex;
+  gap: var(--space-md);
+  margin-bottom: var(--space-lg);
+  padding: var(--space-md) var(--space-lg);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-left: 4px solid var(--info);
+  border-radius: var(--radius-md);
+}
+
+.alert .icon {
+  margin-top: 1px;
+  color: var(--info);
+}
+
+.alert p {
+  margin: 0;
+}
+
+.alert-error {
+  border-left-color: var(--danger);
+}
+
+.alert-error .icon {
+  color: var(--danger);
+}
+
+.alert-warning {
+  border-left-color: var(--warning);
+}
+
+.alert-warning .icon {
+  color: var(--warning);
+}
+
+.alert-success {
+  border-left-color: var(--success);
+}
+
+.alert-success .icon {
+  color: var(--success);
+}
+
+.empty-state {
+  padding: var(--space-xl);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+  color: var(--foreground-secondary);
+  text-align: center;
+}
+
+/* --- Lists ---------------------------------------------------------------------- */
+
+/* Rows in a card, each with its own actions on the right. */
+.item-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  padding: var(--space-md) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.item-list > li:first-child {
+  padding-top: 0;
+}
+
+.item-list > li:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.item-list form {
+  margin: 0;
+}
+
+.item-meta {
+  color: var(--foreground-secondary);
+  font-size: var(--text-secondary);
+}
+
+/* Label and value pairs. */
+.details {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--space-sm) var(--space-xl);
+  margin: 0;
+}
+
+.details dt {
+  color: var(--foreground-secondary);
+}
+
+.details dd {
+  margin: 0;
+}
+
+/* A list with a check before each line: what an app gets. */
+.check-list {
+  margin: 0 0 var(--space-lg);
+  padding: 0;
+  list-style: none;
+}
+
+.check-list li {
+  display: flex;
+  gap: var(--space-sm);
+  margin-bottom: var(--space-xs);
+}
+
+.check-list .icon {
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  color: var(--success);
+}
+
+/* Codes to copy: recovery codes, a client secret. */
+.code-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: var(--space-sm);
+  margin: 0 0 var(--space-lg);
+  padding: 0;
+  list-style: none;
+}
+
+.code-block {
+  display: block;
+  padding: var(--space-md);
+  font-size: var(--text-body);
+}
+
+/* --- Badges ---------------------------------------------------------------------- */
+
+.badge {
+  display: inline-block;
+  padding: 1px var(--space-sm);
+  background: var(--surface-secondary);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pill);
+  color: var(--foreground-secondary);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
+.badge-primary {
+  background: var(--primary-subtle);
+  border-color: transparent;
+  color: var(--primary);
+}
+
+/* --- Tables ---------------------------------------------------------------------- */
+
+.table-wrap {
+  margin-bottom: var(--space-lg);
+  overflow-x: auto;
+}
+
+.table-wrap table {
+  margin-bottom: 0;
+}
+
+/* --- The QR code of TOTP setup ------------------------------------------------- */
+
+.qr {
+  display: inline-block;
+  margin-bottom: var(--space-lg);
+  padding: var(--space-md);
+  background: var(--qr-background);
+  border-radius: var(--radius-md);
+}
+
+/* --- Hidden from sight, not from screen readers --------------------------------- */
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

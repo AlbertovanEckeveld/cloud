@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% from "_components.html" import alert, empty %}
+{% block title %}Apps{% endblock %}
+{% block content %}
+  <header class="page-header">
+    <h1>Apps (OIDC-clients)</h1>
+    <p class="page-intro">De apps die met een account van dit platform laten inloggen,
+      per organisatie.</p>
+  </header>
+  {% if error %}{% call alert("error") %}{{ error }}{% endcall %}{% endif %}
+  {% for title, members in groups %}
+    <h2 class="section-title">{{ title }}</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Naam</th><th>Client-ID</th><th>Soort</th></tr>
+        </thead>
+        <tbody>
+          {% for client in members %}
+            <tr>
+              <td><a href="/admin/clients/{{ client.id }}">{{ client.name }}</a></td>
+              <td><code>{{ client.client_id }}</code></td>
+              <td>{{ "eigen app" if client.first_party else "andere app" }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    {% call empty() %}Er zijn nog geen apps.{% endcall %}
+  {% endfor %}
+  <section class="card">
+    <h2 class="card-title">Nieuwe app</h2>
+    <form method="post" action="/admin/clients">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {% with creating=true %}{% include "_client_fields.html" %}{% endwith %}
+      <p>
+        <label for="admin-password">Je wachtwoord</label>
+        <input id="admin-password" name="admin_password" type="password" autocomplete="current-password" maxlength="256" required>
+      </p>
+      <button type="submit">Aanmaken</button>
+    </form>
+  </section>
+{% endblock %}

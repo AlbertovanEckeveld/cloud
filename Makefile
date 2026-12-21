@@ -1,21 +1,29 @@
-.PHONY: install dev migrate create-admin reset-mfa test lint typecheck security audit check
+.PHONY: install dev migrate create-admin create-client reset-mfa signing-key test lint typecheck security audit check
 
 install:  ## venv exactly as in uv.lock, plus the git hooks
 	uv sync --locked
 	uv run pre-commit install
 
-dev:  ## local only (127.0.0.1); needs .env, copy it from .env.example
+dev:  ## local only (100.105.22.41); needs .env, copy it from .env.example
 	uv run --env-file .env uvicorn --factory cloud.app:build_app \
-		--app-dir src --host 127.0.0.1 --port 8000 --reload --no-server-header --no-access-log
+
+netbird:
+	uv run --env-file .env uvicorn --factory cloud.app:build_app --app-dir src   --host 100.105.22.41 --port 8443 --reload --no-server-header --no-access-log   --ssl-keyfile ~/.local/share/cloud/tls/key.pem --ssl-certfile ~/.local/share/cloud/tls/cert.pem
 
 migrate:  ## applies migrations/*.sql to DATABASE_URL from .env
 	PYTHONPATH=src uv run --env-file .env python -m cloud.core.migrations
 
 create-admin:  ## first platform admin on a fresh install; prompts for input
-	PYTHONPATH=src uv run --env-file .env python -m cloud.modules.identity.bootstrap
+	PYTHONPATH=src uv run --env-file .env python -m cloud.modules.identity.commands.bootstrap
+
+create-client:  ## register a public OIDC client (PKCE); prompts for input
+	PYTHONPATH=src uv run --env-file .env python -m cloud.modules.identity.commands.create_client
 
 reset-mfa:  ## remove a user's two-step verification (lost phone); prompts for input
-	PYTHONPATH=src uv run --env-file .env python -m cloud.modules.identity.reset_mfa
+	PYTHONPATH=src uv run --env-file .env python -m cloud.modules.identity.commands.reset_mfa
+
+signing-key:  ## new key for signing ID tokens in CLOUD_SIGNING_KEYS_DIR (restart after)
+	PYTHONPATH=src uv run --env-file .env python -m cloud.modules.identity.oidc.signing_keys
 
 test:  ## needs TEST_DATABASE_URL in .env (a database ending in _test)
 	uv run --env-file .env pytest

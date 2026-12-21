@@ -1,0 +1,21 @@
+{#- Small building blocks for every page. Texts come from the caller, so
+    Jinja escapes them as always. -#}
+{%- from "_icon.html" import icon -%}
+
+{#- A message. Errors and warnings interrupt (role=alert); the rest is a
+    polite status.
+    The icon and the words carry the meaning, never the colour alone. -#}
+{%- macro alert(kind="error") -%}
+<div class="alert alert-{{ kind }}" role="{{ 'alert' if kind in ('error', 'warning') else 'status' }}">
+  {{- icon({"error": "circle-exclamation-point", "warning": "circle-exclamation-point", "success": "circle-check"}.get(kind, "info")) -}}
+  <div>{{ caller() }}</div>
+</div>
+{%- endmacro -%}
+
+{%- macro back_link(href, label) -%}
+<a class="back-link" href="{{ href }}">{{ icon("arrow-left") }}<span>{{ label }}</span></a>
+{%- endmacro -%}
+
+{%- macro empty() -%}
+<p class="empty-state">{{ caller() }}</p>
+{%- endmacro -%}

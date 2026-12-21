@@ -7,7 +7,13 @@ import pytest
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 
-from cloud.core.audit import AuditError, AuditEvent, Outcome, record
+from cloud.core.audit import (
+    AuditError,
+    AuditEvent,
+    Outcome,
+    purge_old_events,
+    record,
+)
 from cloud.core.config import Secret
 from cloud.core.logging import current_request_id
 
@@ -195,3 +201,24 @@ async def test_a_rolled_back_action_leaves_no_audit_event(
         await conn.rollback()
 
         assert await count_events(conn) == before
+
+
+@pytest.mark.asyncio
+async def test_the_purge_removes_only_events_older_than_a_year(db: Conn) -> None:
+    await db.execute("ALTER TABLE audit_events DISABLE TRIGGER timestamps")
+    old, recent = uuid.uuid7(), uuid.uuid7()
+    for event_id, age in ((old, "366 days"), (recent, "364 days")):
+        await db.execute(
+            "INSERT INTO audit_events (id, action, outcome, created_at, updated_at)"
+            " VALUES (%s, 'identity.login', 'success',"
+            " now() - %s::interval, now() - %s::interval)",
+            [event_id, age, age],
+        )
+    await db.execute("ALTER TABLE audit_events ENABLE TRIGGER timestamps")
+
+    await purge_old_events(db)
+
+    cursor = await db.execute(
+        "SELECT id FROM audit_events WHERE id = ANY(%s)", [[old, recent]]
+    )
+    assert await cursor.fetchall() == [(recent,)]

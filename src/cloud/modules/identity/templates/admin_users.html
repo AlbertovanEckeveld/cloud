@@ -1,39 +1,46 @@
 {% extends "base.html" %}
+{% from "_components.html" import alert %}
 {% block title %}Gebruikers{% endblock %}
 {% block content %}
-  <h1>Gebruikers</h1>
-  <p><a href="/">Terug</a></p>
-  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
-  <table>
-    <thead>
-      <tr><th>Gebruikersnaam</th><th>Naam</th><th>Status</th><th>Rol</th></tr>
-    </thead>
-    <tbody>
-      {% for user in users %}
-        <tr>
-          <td><a href="/admin/users/{{ user.id }}">{{ user.username }}</a></td>
-          <td>{{ user.display_name }}</td>
-          <td>{{ "actief" if user.status == "active" else "uitgeschakeld" }}</td>
-          <td>{{ "beheerder" if user.is_platform_admin else "gebruiker" }}</td>
-        </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  <h2>Nieuwe gebruiker</h2>
-  <form method="post" action="/admin/users">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <p>
-      <label for="username">Gebruikersnaam</label>
-      <input id="username" name="username" autocomplete="off" maxlength="32" required>
-    </p>
-    <p>
-      <label for="display_name">Naam</label>
-      <input id="display_name" name="display_name" autocomplete="off" maxlength="100" required>
-    </p>
-    <p>
-      <label for="password">Wachtwoord (minstens 12 tekens)</label>
-      <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required>
-    </p>
-    <button type="submit">Aanmaken</button>
-  </form>
+  <header class="page-header">
+    <h1>Gebruikers</h1>
+    <p class="page-intro">Alle accounts op dit platform.</p>
+  </header>
+  {% if error %}{% call alert("error") %}{{ error }}{% endcall %}{% endif %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>Gebruikersnaam</th><th>Naam</th><th>Status</th><th>Rol</th></tr>
+      </thead>
+      <tbody>
+        {% for user in users %}
+          <tr>
+            <td><a href="/admin/users/{{ user.id }}">{{ user.username }}</a></td>
+            <td>{{ user.display_name }}</td>
+            <td><span class="badge{% if user.status == 'active' %} badge-primary{% endif %}">{{ "actief" if user.status == "active" else "uitgeschakeld" }}</span></td>
+            <td>{{ "beheerder" if user.is_platform_admin else "gebruiker" }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <section class="card">
+    <h2 class="card-title">Nieuwe gebruiker</h2>
+    <form method="post" action="/admin/users">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <p>
+        <label for="username">Gebruikersnaam</label>
+        <input id="username" name="username" autocomplete="off" maxlength="32" required>
+      </p>
+      <p>
+        <label for="display_name">Naam</label>
+        <input id="display_name" name="display_name" autocomplete="off" maxlength="100" required>
+      </p>
+      <p>
+        <label for="password">Wachtwoord (minstens 12 tekens)</label>
+        <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required>
+      </p>
+      <button type="submit">Aanmaken</button>
+    </form>
+  </section>
 {% endblock %}

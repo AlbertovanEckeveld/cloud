@@ -1,8 +1,9 @@
 """Composition root: builds the ASGI app from config and the modules."""
 
+import asyncio
 import os
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import TypedDict
 
 from starlette.applications import Starlette
@@ -10,18 +11,27 @@ from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
-from starlette.routing import Route
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
 
+from cloud.core import ui
+from cloud.core.audit import purge_old_events
 from cloud.core.auth import AuthMiddleware, CurrentUser
 from cloud.core.config import Config, Secret, load_config
 from cloud.core.csrf import OriginCheckMiddleware
 from cloud.core.db import Pool, create_pool, open_pool
 from cloud.core.errors import ErrorMiddleware, http_exception_handler
 from cloud.core.logging import RequestLogMiddleware, configure_logging
+from cloud.core.maintenance import run_daily
+from cloud.core.migrations import SCHEMA_VERSION, check_schema_version
 from cloud.core.security_headers import SecurityHeadersMiddleware
-from cloud.modules.identity import passwords
+from cloud.modules.identity import cleanup as identity_cleanup
 from cloud.modules.identity import routes as identity_routes
-from cloud.modules.identity import service as identity
+from cloud.modules.identity.accounts import passwords
+from cloud.modules.identity.accounts import service as accounts_service
+from cloud.modules.identity.mfa import service as mfa_service
+from cloud.modules.identity.oidc import routes as oidc_routes
+from cloud.modules.identity.oidc import signing_keys
 
 # Forms here are small; anything larger is refused (413) before it is parsed.
 # Uploads (drive, photos) will get their own limit on their own routes.
@@ -34,6 +44,9 @@ class AppState(TypedDict):
     db_pool: Pool
     mfa_key: Secret
     public_origin: str
+    signing_keys: signing_keys.SigningKeys
+    navigation: tuple[ui.NavGroup, ...]
+    account_menu: ui.NavGroup
 
 
 async def healthz(request: Request) -> PlainTextResponse:
@@ -45,11 +58,11 @@ async def healthz(request: Request) -> PlainTextResponse:
 async def resolve_user(pool: Pool, token: str) -> CurrentUser | None:
     """Adapter for core.auth, which may not import the identity module."""
     async with pool.connection() as conn:
-        user = await identity.resolve_session(conn, token)
+        user = await accounts_service.resolve_session(conn, token)
         # MFA is required for platform admins (docs/adr/0003): until it is
         # set up, their session only opens the setup pages.
         needs_mfa_setup = user is not None and (
-            user.is_platform_admin and not await identity.has_mfa(conn, user.id)
+            user.is_platform_admin and not await mfa_service.has_mfa(conn, user.id)
         )
     if user is None:
         return None
@@ -65,19 +78,43 @@ async def resolve_user(pool: Pool, token: str) -> CurrentUser | None:
 def create_app(config: Config) -> Starlette:
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[AppState]:
+        # First: without a usable signing key the app must not start at all.
+        keys = signing_keys.load(config.signing_keys_dir)
         pool = create_pool(config.database_url)
+        cleanup: asyncio.Task[None] | None = None
         try:
             await open_pool(pool)
+            # Before any request: a half-migrated database gives errors at
+            # best and skipped checks at worst (fail securely).
+            async with pool.connection() as conn:
+                await check_schema_version(conn, SCHEMA_VERSION)
             await passwords.prewarm()
+            cleanup = asyncio.create_task(
+                run_daily(pool, [purge_old_events, identity_cleanup.purge_expired])
+            )
             yield {
                 "db_pool": pool,
                 "mfa_key": config.mfa_key,
                 "public_origin": config.public_origin,
+                "signing_keys": keys,
+                # The menu: each module's part, in this order.
+                "navigation": identity_routes.NAVIGATION,
+                "account_menu": identity_routes.ACCOUNT_MENU,
             }
         finally:
+            if cleanup is not None:
+                cleanup.cancel()
+                with suppress(asyncio.CancelledError):
+                    await cleanup
             await pool.close()
 
-    routes = [Route("/healthz", healthz, methods=["GET"]), *identity_routes.routes]
+    routes = [
+        Route("/healthz", healthz, methods=["GET"]),
+        # The shared look; StaticFiles refuses paths outside the folder.
+        Mount(ui.STATIC_PREFIX, app=StaticFiles(directory=ui.STATIC_DIR)),
+        *identity_routes.routes,
+        *oidc_routes.routes,
+    ]
     return Starlette(
         debug=config.debug,
         routes=routes,
@@ -94,7 +131,7 @@ def create_app(config: Config) -> Starlette:
                 AuthMiddleware,
                 resolve=resolve_user,
                 setup_url=identity_routes.MFA_SETUP_URL,
-                setup_paths=identity_routes.MFA_SETUP_PATHS,
+                setup_paths=identity_routes.MFA_SETUP_PATHS | ui.ASSET_PATHS,
             ),
         ],
         exception_handlers={HTTPException: http_exception_handler},

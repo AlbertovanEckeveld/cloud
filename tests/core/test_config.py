@@ -1,5 +1,6 @@
 import base64
 import secrets
+from pathlib import Path
 
 import pytest
 
@@ -17,10 +18,12 @@ DB_URL = "postgresql://user:pw-not-real@db.invalid:5432/app"
 MFA_KEY = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
 # These have no safe default, so every valid config needs them.
 ORIGIN = "https://cloud.example.org"
+KEYS_DIR = "/srv/cloud/signing-keys"
 REQUIRED = {
     "DATABASE_URL": DB_URL,
     "CLOUD_MFA_KEY": MFA_KEY,
     "CLOUD_PUBLIC_ORIGIN": ORIGIN,
+    "CLOUD_SIGNING_KEYS_DIR": KEYS_DIR,
 }
 
 
@@ -31,6 +34,7 @@ def test_defaults_are_production_without_debug() -> None:
         database_url=Secret(DB_URL),
         mfa_key=Secret(MFA_KEY),
         public_origin=ORIGIN,
+        signing_keys_dir=Path(KEYS_DIR),
     )
 
 
@@ -183,3 +187,17 @@ def test_public_origin_is_normalized(value: str, expected: str) -> None:
 def test_rejects_an_unsafe_public_origin(value: str) -> None:
     with pytest.raises(ConfigError, match="CLOUD_PUBLIC_ORIGIN"):
         load_config(REQUIRED | {"CLOUD_PUBLIC_ORIGIN": value})
+
+
+def test_requires_the_signing_keys_directory() -> None:
+    without = {k: v for k, v in REQUIRED.items() if k != "CLOUD_SIGNING_KEYS_DIR"}
+
+    with pytest.raises(ConfigError, match="CLOUD_SIGNING_KEYS_DIR"):
+        load_config(without)
+
+
+@pytest.mark.parametrize("value", ["", "keys", "./keys", "../keys"])
+def test_the_signing_keys_directory_must_be_absolute(value: str) -> None:
+    # Relative would depend on where the server happens to be started.
+    with pytest.raises(ConfigError, match="CLOUD_SIGNING_KEYS_DIR"):
+        load_config(REQUIRED | {"CLOUD_SIGNING_KEYS_DIR": value})

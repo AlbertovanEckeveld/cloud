@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+{% from "_roles.html" import role_name %}
+{% from "_components.html" import alert, back_link, empty %}
+{% block title %}{{ organization.name }}{% endblock %}
+{% block content %}
+  <header class="page-header">
+    {{ back_link("/organizations", "Mijn organisaties") }}
+    <h1>{{ organization.name }}</h1>
+    <p class="page-intro">Jouw rol: <span class="badge badge-primary">{{ role_name(role) }}</span></p>
+  </header>
+  {% if error %}{% call alert("error") %}{{ error }}{% endcall %}{% endif %}
+
+  <section class="card">
+    <h2 class="card-title">Leden</h2>
+    <ul class="item-list">
+      {% for m in members %}
+        <li>
+          <span>{{ m.display_name }} <span class="item-meta">{{ m.username }}</span>
+            <span class="badge">{{ role_name(m.role) }}</span></span>
+          {% set may_change = can_manage and (m.role != "owner" or can_manage_owners) %}
+          {% if may_change or m.user_id == actor_id %}
+            <span class="actions">
+              {% if may_change %}
+                <form method="post" action="/organizations/{{ organization.slug }}/members/{{ m.user_id }}/role" class="inline-form">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <label for="role-{{ m.user_id }}" class="visually-hidden">Rol</label>
+                  <select id="role-{{ m.user_id }}" name="role">
+                    {% for r in ["member", "admin", "owner"] if r != "owner" or can_manage_owners %}
+                      <option value="{{ r }}"{% if r == m.role %} selected{% endif %}>{{ role_name(r) }}</option>
+                    {% endfor %}
+                  </select>
+                  <button type="submit" class="button-secondary">Wijzigen</button>
+                </form>
+              {% endif %}
+              <form method="post" action="/organizations/{{ organization.slug }}/members/{{ m.user_id }}/remove">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="{{ 'button-secondary' if m.user_id == actor_id else 'button-danger' }}">{{ "Vertrekken" if m.user_id == actor_id else "Verwijderen" }}</button>
+              </form>
+            </span>
+          {% endif %}
+        </li>
+      {% endfor %}
+    </ul>
+  </section>
+
+  {% if can_manage %}
+    <section class="card">
+      <h2 class="card-title">Lid toevoegen</h2>
+      <form method="post" action="/organizations/{{ organization.slug }}/members">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <p>
+          <label for="username">Gebruikersnaam</label>
+          <input id="username" name="username" autocomplete="off" maxlength="32" required>
+        </p>
+        <p>
+          <label for="new-role">Rol</label>
+          <select id="new-role" name="role">
+            {% for r in ["member", "admin", "owner"] if r != "owner" or can_manage_owners %}
+              <option value="{{ r }}">{{ role_name(r) }}</option>
+            {% endfor %}
+          </select>
+        </p>
+        <button type="submit">Toevoegen</button>
+      </form>
+    </section>
+  {% endif %}
+
+  <h2 class="section-title">Groepen</h2>
+  {% for g in groups %}
+    <section class="card">
+      <h3>{{ g.group.name }}</h3>
+      {% if g.members %}
+        <ul class="item-list">
+          {% for m in g.members %}
+            <li>
+              <span>{{ m.display_name }} <span class="item-meta">{{ m.username }}</span></span>
+              {% if can_manage_groups %}
+                <form method="post" action="/organizations/{{ organization.slug }}/groups/{{ g.group.id }}/members/{{ m.user_id }}/remove">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <button type="submit" class="button-secondary">Uit de groep</button>
+                </form>
+              {% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="item-meta">Nog geen leden.</p>
+      {% endif %}
+      {% if can_manage_groups %}
+        {% set in_group = g.members | map(attribute="user_id") | list %}
+        <div class="actions">
+          <form method="post" action="/organizations/{{ organization.slug }}/groups/{{ g.group.id }}/members" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <label for="add-{{ g.group.id }}" class="visually-hidden">Lid toevoegen</label>
+            <select id="add-{{ g.group.id }}" name="user_id" required>
+              {% for m in members if m.user_id not in in_group %}
+                <option value="{{ m.user_id }}">{{ m.display_name }} ({{ m.username }})</option>
+              {% endfor %}
+            </select>
+            <button type="submit" class="button-secondary">Toevoegen</button>
+          </form>
+          <form method="post" action="/organizations/{{ organization.slug }}/groups/{{ g.group.id }}/delete">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="button-danger">Groep verwijderen</button>
+          </form>
+        </div>
+      {% endif %}
+    </section>
+  {% else %}
+    {% call empty() %}Er zijn nog geen groepen.{% endcall %}
+  {% endfor %}
+  {% if can_manage_groups %}
+    <section class="card">
+      <h3>Nieuwe groep</h3>
+      <form method="post" action="/organizations/{{ organization.slug }}/groups">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <p>
+          <label for="group-name">Naam (a-z, 0-9 en '-', zoals proxmox-beheerders)</label>
+          <input id="group-name" name="name" autocomplete="off" maxlength="40" required>
+        </p>
+        <button type="submit">Aanmaken</button>
+      </form>
+    </section>
+  {% endif %}
+{% endblock %}

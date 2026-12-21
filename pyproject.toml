@@ -5,8 +5,10 @@ description = "Self-hosted private cloud"
 requires-python = ">=3.14"
 dependencies = [
     "argon2-cffi>=25.1.0",
+    "authlib>=1.9.12",
     "cryptography>=51.0.1",
     "jinja2>=3.1.6",
+    "joserfc>=1.8.0",
     "psycopg-pool>=3.3.4",
     "psycopg[binary]>=3.3.10",
     "pyotp>=2.12.5",
@@ -60,3 +62,9 @@ dev = [
     "pytest-cov>=7.1.0",
     "ruff>=0.17.8",
 ]
+
+# Authlib ships without type hints (no py.typed): treat it as Any. Only
+# oauth_server.py wraps it; joserfc is typed and checked normally.
+[[tool.mypy.overrides]]
+module = ["authlib", "authlib.*"]
+ignore_missing_imports = true

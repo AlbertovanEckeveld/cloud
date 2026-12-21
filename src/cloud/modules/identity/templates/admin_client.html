@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% from "_components.html" import alert, back_link %}
+{% block title %}{{ client.name }}{% endblock %}
+{% block content %}
+  <header class="page-header">
+    {{ back_link("/admin/clients", "Alle apps") }}
+    <h1>{{ client.name }}</h1>
+  </header>
+  {% if error %}{% call alert("error") %}{{ error }}{% endcall %}{% endif %}
+  {% if new_secret %}
+    {% call alert("success") %}
+      <h2 class="card-title">Geheime sleutel</h2>
+      <p>Kopieer hem nu naar de app: hij wordt niet opgeslagen en niet meer getoond.</p>
+      <p><code>{{ new_secret }}</code></p>
+    {% endcall %}
+  {% endif %}
+  <section class="card">
+    <dl class="details">
+      <dt>Client-ID</dt><dd><code>{{ client.client_id }}</code> (vul dit in bij de app)</dd>
+      <dt>Soort</dt><dd>{% if client.client_type == "confidential" %}vertrouwelijk (PKCE én geheime sleutel, via HTTP Basic){% else %}openbaar (PKCE, zonder geheime sleutel){% endif %}</dd>
+      <dt>Redirect-URI's</dt><dd>{% for uri in client.redirect_uris %}<code>{{ uri }}</code>{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>
+      <dt>Scopes</dt><dd>{{ client.scopes | sort | join(", ") }}</dd>
+      <dt>Wie mag inloggen</dt><dd>{% if client.organization_id is none %}iedereen met een account{% else %}leden van {{ organization_name }}, vanaf de rol {% for role, label in roles %}{% if role == client.minimum_role %}{{ label }}{% endif %}{% endfor %}{% if required_group_name %}, in de groep {{ required_group_name }}{% endif %}{% endif %}</dd>
+    </dl>
+  </section>
+  <p class="hint">Elke wijziging vraagt je eigen wachtwoord.</p>
+  <section class="card">
+    <h2 class="card-title">Wijzigen</h2>
+    <p>Haal je een scope weg, dan moeten alle gebruikers opnieuw inloggen bij deze app.</p>
+    <form method="post" action="/admin/clients/{{ client.id }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {% include "_client_fields.html" %}
+      <p>
+        <label for="update-admin-password">Je wachtwoord</label>
+        <input id="update-admin-password" name="admin_password" type="password" autocomplete="current-password" maxlength="256" required>
+      </p>
+      <button type="submit">Opslaan</button>
+    </form>
+  </section>
+  {% if client.client_type == "confidential" %}
+    <section class="card">
+      <h2 class="card-title">Nieuwe geheime sleutel</h2>
+      <p>De oude sleutel werkt meteen niet meer: zet de nieuwe direct in de app.</p>
+      <form method="post" action="/admin/clients/{{ client.id }}/secret">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <p>
+          <label for="secret-admin-password">Je wachtwoord</label>
+          <input id="secret-admin-password" name="admin_password" type="password" autocomplete="current-password" maxlength="256" required>
+        </p>
+        <button type="submit" class="button-secondary">Nieuwe sleutel maken</button>
+      </form>
+    </section>
+  {% endif %}
+  <section class="card card-danger">
+    <h2 class="card-title">Verwijderen</h2>
+    <p>De app kan niemand meer laten inloggen; alle gebruikers worden er uitgelogd.</p>
+    <form method="post" action="/admin/clients/{{ client.id }}/delete">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <p>
+        <label for="delete-admin-password">Je wachtwoord</label>
+        <input id="delete-admin-password" name="admin_password" type="password" autocomplete="current-password" maxlength="256" required>
+      </p>
+      <button type="submit" class="button-danger">Verwijderen</button>
+    </form>
+  </section>
+{% endblock %}
