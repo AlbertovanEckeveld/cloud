@@ -249,11 +249,11 @@ async def test_without_csrf_token_refused(client: Client, username: str) -> None
 async def test_html_is_shown_as_text(client: Client, username: str) -> None:
     await client.login(username)
 
-    note_id = await create(client, "<script>alert(1)</script>", "<b>vet</b>")
+    note_id = await create(client, "<img src=x onerror=alert(1)>", "<b>vet</b>")
 
     page = await client.get(f"/notes/{note_id}")
-    assert b"<script>alert(1)" not in page.body
-    assert b"&lt;script&gt;" in page.body
+    assert b"<img src=x" not in page.body
+    assert b"&lt;img src=x onerror=alert(1)&gt;" in page.body
     assert b"&lt;b&gt;vet&lt;/b&gt;" in page.body
 
 

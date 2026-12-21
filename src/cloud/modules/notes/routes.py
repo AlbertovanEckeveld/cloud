@@ -17,12 +17,12 @@ from cloud.core import ui, web
 from cloud.core.auth import CurrentUser, current_user
 from cloud.core.db import Pool
 from cloud.modules.notes import service
-from cloud.modules.notes.models import Note
-from cloud.modules.notes.service import (
+from cloud.modules.notes.errors import (
     InvalidNoteError,
     NoteConflictError,
     NoteNotFoundError,
 )
+from cloud.modules.notes.models import Note
 
 templates = ui.templates_for(Path(__file__).parent / "templates")
 

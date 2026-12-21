@@ -10,7 +10,7 @@ from psycopg.rows import TupleRow
 
 from cloud.modules.identity.models import User
 from cloud.modules.notes import service
-from cloud.modules.notes.service import (
+from cloud.modules.notes.errors import (
     InvalidNoteError,
     NoteConflictError,
     NoteNotFoundError,
@@ -58,17 +58,15 @@ async def test_a_note_is_created_and_read_back(db: Conn, alice: User) -> None:
 
 async def test_line_endings_become_newlines(db: Conn, alice: User) -> None:
     # Browsers send \r\n from a textarea; stored once, the same everywhere.
-    note = await service.create_note(db, alice.id, title="", body="a\r\nb\rc")
+    note = await service.create_note(db, alice.id, title="regels", body="a\r\nb\rc")
 
     assert note.body == "a\nb\nc"
 
 
-async def test_the_title_is_trimmed_and_may_be_empty(db: Conn, alice: User) -> None:
+async def test_the_title_is_trimmed(db: Conn, alice: User) -> None:
     note = await service.create_note(db, alice.id, title="  Idee  ", body="")
-    untitled = await service.create_note(db, alice.id, title="", body="tekst")
 
     assert note.title == "Idee"
-    assert untitled.title == ""
 
 
 async def test_the_list_is_newest_first_and_own_only(
@@ -212,11 +210,20 @@ async def test_a_missing_note_is_not_found(db: Conn, alice: User) -> None:
     ("title", "body"),
     [
         ("x" * (service.MAX_TITLE_LENGTH + 1), ""),
-        ("", "x" * (service.MAX_BODY_LENGTH + 1)),
+        ("", ""),  # a title is required: [[links]] find a note by it
+        ("   ", ""),
+        ("ok", "x" * (service.MAX_BODY_LENGTH + 1)),
         ("twee\nregels", ""),  # a title is one line
         ("nul\x00teken", ""),
-        ("", "nul\x00teken"),  # PostgreSQL refuses NUL in text anyway
-        ("", "escape\x1b[31m"),
+        ("ok", "nul\x00teken"),  # PostgreSQL refuses NUL in text anyway
+        ("ok", "escape\x1b[31m"),
+        ("a[b", ""),  # these would break a [[link|alias]] or a path
+        ("a]b", ""),
+        ("a#b", ""),
+        ("a^b", ""),
+        ("a|b", ""),
+        ("a/b", ""),
+        ("a\\b", ""),
     ],
 )
 async def test_invalid_input_is_refused(
@@ -238,7 +245,7 @@ async def test_the_maximum_lengths_are_allowed(db: Conn, alice: User) -> None:
 
 
 async def test_tabs_are_fine_in_the_body(db: Conn, alice: User) -> None:
-    note = await service.create_note(db, alice.id, title="", body="a\tb")
+    note = await service.create_note(db, alice.id, title="tabs", body="a\tb")
 
     assert note.body == "a\tb"
 
