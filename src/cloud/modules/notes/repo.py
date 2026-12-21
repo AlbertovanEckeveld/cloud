@@ -97,6 +97,30 @@ async def get_note(conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID) -> Note 
     return None if row is None else _note(row)
 
 
+async def get_note_for_update(
+    conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID
+) -> Note | None:
+    cursor = await conn.execute(
+        "SELECT id, folder_id, title, body, revision, updated_at FROM notes"
+        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL FOR UPDATE",
+        [note_id, owner_id],
+    )
+    row = await cursor.fetchone()
+    return None if row is None else _note(row)
+
+
+async def set_body(
+    conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID, body: str
+) -> None:
+    """Only after get_note_for_update in the same transaction: no revision
+    check, as the row is locked since it was read."""
+    await conn.execute(
+        "UPDATE notes SET body = %s"
+        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL",
+        [body, note_id, owner_id],
+    )
+
+
 async def count_notes(conn: Conn, owner_id: uuid.UUID) -> int:
     cursor = await conn.execute(
         "SELECT count(*) FROM notes WHERE owner_id = %s AND deleted_at IS NULL",

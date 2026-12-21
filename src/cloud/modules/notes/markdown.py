@@ -29,9 +29,6 @@ type Resolve = Callable[[str], Resolution]
 _SCHEME = re.compile(r"[a-z][a-z0-9+.\-]*:", re.IGNORECASE)
 _ALLOWED_SCHEMES = frozenset({"http:", "https:", "mailto:"})
 _EXTERNAL = re.compile(r"https?:", re.IGNORECASE)
-# On one line, without brackets; the alias may be empty. Bounded, so a
-# long line of [[ is never searched far.
-_WIKILINK = re.compile(r"\[\[([^\[\]|\n]{1,1000})(?:\|([^\[\]\n]{0,1000}))?\]\]")
 AMBIGUOUS = "Meer notities heten zo: schrijf [[Map/Titel]]."
 UNREACHABLE = "Die map bestaat niet."
 NOT_YET = "Bestaat nog niet: klik om hem te maken."
@@ -76,7 +73,7 @@ def _wikilink(state: StateInline, silent: bool) -> bool:
     # A link inside a link's text stays text: no link or button in a link.
     if state.linkLevel > 0 or not state.src.startswith("[[", state.pos):
         return False
-    found = _WIKILINK.match(state.src, state.pos)
+    found = links.WIKILINK.match(state.src, state.pos)
     if found is None:
         return False
     written, alias = found.group(1), found.group(2)
@@ -164,3 +161,12 @@ def _wikilink_keys(tokens: Sequence[Token]) -> Iterator[str]:
             yield token.meta["key"]
         if token.children:
             yield from _wikilink_keys(token.children)
+
+
+def code_lines(text: str) -> set[int]:
+    """The lines (from 0) of fenced and indented code blocks."""
+    lines: set[int] = set()
+    for token in _markdown.parse(text):
+        if token.type in ("fence", "code_block") and token.map is not None:
+            lines.update(range(*token.map))
+    return lines

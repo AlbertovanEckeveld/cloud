@@ -117,8 +117,25 @@ wordt nooit stil overschreven.
   - Een link naar een notitie die er nog niet is, is een knop
     (`static/notes/links.js`) die hem maakt, in de map van de link.
     Daarvoor neemt `POST /notes/new` een optionele titel aan.
-  - Hernoemen of verplaatsen past links in andere notities nog niet aan
-    (N3c).
+- **Links gaan mee bij hernoemen en verplaatsen** (N3c-1), van een
+  notitie of van een map (dan alles eronder), ook bij een nieuwe titel uit
+  de editor:
+  - vóór de wijziging wordt vastgelegd welke notities naar wat er beweegt
+    linken; erna wordt elke link die die notitie niet meer vindt opnieuw
+    geschreven, in de kortste vorm die wel klopt (de titel, anders het
+    pad). `#kop` en `|alias` blijven; een link die nog werkt, blijft zoals
+    hij is;
+  - in dezelfde transactie, met de notities vergrendeld (`FOR UPDATE`, in
+    vaste volgorde). Ze krijgen een nieuwe revisie: een ander tabblad dat
+    er een bewerkt, krijgt het conflictscherm, nooit een stille overschrijving;
+  - niet aangeraakt: codeblokken, de links van een notitie naar zichzelf
+    (die tekst kan open staan in de editor), en een tekst die te lang zou
+    worden. Een `[[link]]` in inline code wordt wel herschreven: markdown-it
+    geeft daar geen posities voor;
+  - hooguit 1000 notities per wijziging; elk krijgt een audit-event
+    `notes.links_updated`, met alleen het id.
+  - De links *uit* een verplaatste notitie gaan niet mee: een `[[Titel]]`
+    daarin kan na de verplaatsing een andere notitie vinden.
 - **Links in de editor** (N3b, `static/notes/editor-links.js`):
   - na `[[` een lijst van je notities. De titel alleen als de server de
     notitie daarmee vindt, anders het pad; de lijst komt uit de boom op de
