@@ -6,7 +6,17 @@
     <h1>Notities</h1>
     <p class="page-intro">Je eigen notities. Alleen jij kunt ze zien.</p>
   </header>
-  <p class="actions"><a class="button" href="/notes/new">Nieuwe notitie</a></p>
+  <div class="toolbar">
+    <form class="inline-form" method="get" action="/notes" role="search">
+      <label class="visually-hidden" for="q">Zoeken in notities</label>
+      <input id="q" type="search" name="q" value="{{ query }}" maxlength="{{ max_query }}"
+             placeholder="Zoeken in notities">
+      <button class="button-secondary" type="submit">Zoeken</button>
+    </form>
+    <a class="button" href="/notes/new">Nieuwe notitie</a>
+  </div>
+  {#- Paging links keep the search. -#}
+  {% set page_link = "/notes?" ~ ({"q": query}|urlencode ~ "&" if query else "") ~ "page=" %}
   {% if notes %}
     <section class="card">
       <ul class="item-list">
@@ -20,10 +30,12 @@
     </section>
     {% if page_number > 1 or has_next %}
       <nav class="actions" aria-label="Pagina's">
-        {% if page_number > 1 %}<a class="button button-secondary" href="/notes?page={{ page_number - 1 }}">Vorige</a>{% endif %}
-        {% if has_next %}<a class="button button-secondary" href="/notes?page={{ page_number + 1 }}">Volgende</a>{% endif %}
+        {% if page_number > 1 %}<a class="button button-secondary" href="{{ page_link }}{{ page_number - 1 }}">Vorige</a>{% endif %}
+        {% if has_next %}<a class="button button-secondary" href="{{ page_link }}{{ page_number + 1 }}">Volgende</a>{% endif %}
       </nav>
     {% endif %}
+  {% elif query %}
+    {% call empty() %}Niets gevonden voor deze zoekopdracht.{% endcall %}
   {% elif page_number == 1 %}
     {% call empty() %}Nog geen notities.{% endcall %}
   {% else %}

@@ -28,7 +28,7 @@ LOCK_KEY = 727_001
 # The newest migration this code was written for; the app refuses to start
 # on any other (check_schema_version). A test keeps it equal to the newest
 # file in migrations/, so a new migration cannot be forgotten here.
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 
 CREATE_HISTORY = b"""
 CREATE TABLE IF NOT EXISTS schema_migrations (

@@ -290,3 +290,78 @@ async def test_an_invalid_page_is_refused(
 ) -> None:
     with pytest.raises(InvalidNoteError):
         await service.list_notes(db, alice.id, limit=limit, offset=offset)
+
+
+# --- search ----------------------------------------------------------------------
+
+
+async def search_titles(conn: Conn, owner: User, query: str) -> list[str]:
+    return [n.title for n in await service.search_notes(conn, owner.id, query)]
+
+
+async def test_search_finds_words_in_title_and_text(db: Conn, alice: User) -> None:
+    await service.create_note(db, alice.id, title="Boodschappen", body="melk en brood")
+    await service.create_note(db, alice.id, title="Vakantie", body="tent, slaapzak")
+
+    assert await search_titles(db, alice, "brood") == ["Boodschappen"]
+    assert await search_titles(db, alice, "vakantie") == ["Vakantie"]
+    assert await search_titles(db, alice, "fiets") == []
+
+
+async def test_search_knows_regular_dutch_plurals(db: Conn, alice: User) -> None:
+    # PostgreSQL's Dutch stemmer: regular forms only ("huizen" is not "huis").
+    await service.create_note(db, alice.id, title="Lezen", body="een boek kopen")
+
+    assert await search_titles(db, alice, "boeken") == ["Lezen"]
+
+
+async def test_a_match_in_the_title_ranks_first(db: Conn, alice: User) -> None:
+    await service.create_note(db, alice.id, title="Recepten", body="soep met tomaat")
+    await service.create_note(db, alice.id, title="Tomaat", body="kweken op het balkon")
+
+    assert await search_titles(db, alice, "tomaat") == ["Tomaat", "Recepten"]
+
+
+async def test_search_takes_quotes_and_minus(db: Conn, alice: User) -> None:
+    await service.create_note(db, alice.id, title="a", body="melk brood kaas")
+    await service.create_note(db, alice.id, title="b", body="melk brood")
+    await service.create_note(db, alice.id, title="c", body="brood melk")
+
+    assert await search_titles(db, alice, '"melk brood" -kaas') == ["b"]
+
+
+async def test_search_only_finds_own_live_notes(
+    db: Conn, alice: User, bob: User
+) -> None:
+    await service.create_note(db, bob.id, title="geheim", body="wachtwoord")
+    gone = await service.create_note(db, alice.id, title="oud", body="wachtwoord")
+    await service.delete_note(db, alice.id, gone.id, base_revision=gone.revision)
+
+    assert await search_titles(db, alice, "wachtwoord") == []
+
+
+@pytest.mark.parametrize("query", ["&|!:*()", "'; DROP TABLE notes; --", "de het een"])
+async def test_odd_queries_find_nothing_without_errors(
+    db: Conn, alice: User, query: str
+) -> None:
+    await service.create_note(db, alice.id, title="iets", body="tekst")
+
+    assert await search_titles(db, alice, query) == []
+
+
+@pytest.mark.parametrize(
+    "query", ["", "   ", "x" * (service.MAX_QUERY_LENGTH + 1), "a\x00b", "a\nb"]
+)
+async def test_an_invalid_query_is_refused(db: Conn, alice: User, query: str) -> None:
+    with pytest.raises(InvalidNoteError):
+        await service.search_notes(db, alice.id, query)
+
+
+async def test_search_is_paged(db: Conn, alice: User) -> None:
+    for i in range(3):
+        await service.create_note(db, alice.id, title=f"appel {i}", body="")
+
+    first = await service.search_notes(db, alice.id, "appel", limit=2)
+    rest = await service.search_notes(db, alice.id, "appel", limit=2, offset=2)
+
+    assert (len(first), len(rest)) == (2, 1)

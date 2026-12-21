@@ -450,3 +450,19 @@ fieldset label input {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* --- Toolbar: search or filters, with the main action at the end --------------- */
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  margin-bottom: var(--space-lg);
+}
+
+.toolbar .inline-form {
+  flex: 1 1 320px;
+  max-width: var(--container-narrow);
+}

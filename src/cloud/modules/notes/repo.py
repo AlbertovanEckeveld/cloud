@@ -92,3 +92,22 @@ async def delete_note(
         [note_id, owner_id, base_revision],
     )
     return cursor.rowcount == 1
+
+
+async def search_notes(
+    conn: Conn, owner_id: uuid.UUID, query: str, *, limit: int, offset: int
+) -> list[NoteSummary]:
+    # websearch_to_tsquery accepts anything a person types ("a b" -c) and
+    # never fails on syntax; the query is a parameter like any other.
+    cursor = await conn.execute(
+        "SELECT id, title, updated_at"
+        " FROM notes, websearch_to_tsquery('dutch', %s) AS query"
+        " WHERE owner_id = %s AND deleted_at IS NULL AND search @@ query"
+        " ORDER BY ts_rank(search, query) DESC, revision DESC"
+        " LIMIT %s OFFSET %s",
+        [query, owner_id, limit, offset],
+    )
+    return [
+        NoteSummary(id=r[0], title=r[1], updated_at=r[2])
+        for r in await cursor.fetchall()
+    ]

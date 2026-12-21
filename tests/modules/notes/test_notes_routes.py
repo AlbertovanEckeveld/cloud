@@ -335,3 +335,74 @@ async def test_extra_fields_are_refused(client: Client, username: str) -> None:
     response = await client.post_multipart("/notes", fields)
 
     assert response.status == 400
+
+
+# --- search ----------------------------------------------------------------------
+
+
+async def test_search_shows_matches_only(client: Client, username: str) -> None:
+    await client.login(username)
+    await create(client, "Boodschappen", "melk en brood")
+    await create(client, "Vakantie", "tent")
+
+    page = await client.get("/notes?q=brood")
+
+    assert page.status == 200
+    assert b"Boodschappen" in page.body
+    assert b"Vakantie" not in page.body
+    assert b'value="brood"' in page.body  # the search stays in the field
+
+
+async def test_the_list_has_a_search_field(client: Client, username: str) -> None:
+    await client.login(username)
+
+    page = await client.get("/notes")
+
+    assert b'type="search"' in page.body
+    assert b'name="q"' in page.body
+
+
+async def test_no_matches_says_so(client: Client, username: str) -> None:
+    await client.login(username)
+    await create(client, "a", "b")
+
+    page = await client.get("/notes?q=fiets")
+
+    assert b"Niets gevonden" in page.body
+
+
+async def test_a_search_is_shown_as_text(client: Client, username: str) -> None:
+    await client.login(username)
+
+    page = await client.get("/notes?q=%22%3E%3Cscript%3Ealert(1)%3C/script%3E")
+
+    assert page.status == 200
+    assert b"<script>alert(1)" not in page.body
+
+
+async def test_paging_keeps_the_search(client: Client, username: str) -> None:
+    await client.login(username)
+    for i in range(service.DEFAULT_PAGE_SIZE + 1):
+        await create(client, f"appel {i}", "")
+
+    page = await client.get("/notes?q=appel")
+
+    assert b'href="/notes?q=appel&amp;page=2"' in page.body
+
+
+async def test_a_too_long_search_is_refused(client: Client, username: str) -> None:
+    await client.login(username)
+
+    response = await client.get(f"/notes?q={'x' * (service.MAX_QUERY_LENGTH + 1)}")
+
+    assert response.status == 400
+
+
+async def test_an_empty_search_shows_the_list(client: Client, username: str) -> None:
+    await client.login(username)
+    await create(client, "a", "")
+
+    page = await client.get("/notes?q=")
+
+    assert page.status == 200
+    assert b'class="note-link"' in page.body

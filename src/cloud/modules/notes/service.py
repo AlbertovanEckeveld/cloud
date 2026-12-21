@@ -22,6 +22,7 @@ MAX_TITLE_LENGTH = 200
 # 15000 characters of up to 4 bytes still fit the app's 64 KB request limit
 # in a multipart form (ADR-0006); the database allows up to 100000.
 MAX_BODY_LENGTH = 15_000
+MAX_QUERY_LENGTH = 200
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 100
 
@@ -74,6 +75,23 @@ async def list_notes(
     if not 1 <= limit <= MAX_PAGE_SIZE or offset < 0:
         raise InvalidNoteError("invalid page")
     return await repo.list_notes(conn, owner_id, limit=limit, offset=offset)
+
+
+async def search_notes(
+    conn: Conn,
+    owner_id: uuid.UUID,
+    query: str,
+    *,
+    limit: int = DEFAULT_PAGE_SIZE,
+    offset: int = 0,
+) -> list[NoteSummary]:
+    """One's own notes that match, best match first."""
+    query = query.strip()
+    if not query or len(query) > MAX_QUERY_LENGTH or _TITLE_FORBIDDEN.search(query):
+        raise InvalidNoteError("invalid search")
+    if not 1 <= limit <= MAX_PAGE_SIZE or offset < 0:
+        raise InvalidNoteError("invalid page")
+    return await repo.search_notes(conn, owner_id, query, limit=limit, offset=offset)
 
 
 async def update_note(

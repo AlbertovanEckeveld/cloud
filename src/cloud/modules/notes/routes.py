@@ -47,15 +47,22 @@ async def list_page(request: Request) -> Response:
     if user is None:
         return _to_login()
     number = _page_number(request)
+    query = _search_query(request)
+    # One extra: tells whether there is a next page.
+    limit, offset = PAGE_SIZE + 1, (number - 1) * PAGE_SIZE
     async with _pool(request).connection() as conn:
-        # One extra: tells whether there is a next page.
-        notes = await service.list_notes(
-            conn, user.id, limit=PAGE_SIZE + 1, offset=(number - 1) * PAGE_SIZE
-        )
+        if query:
+            notes = await service.search_notes(
+                conn, user.id, query, limit=limit, offset=offset
+            )
+        else:
+            notes = await service.list_notes(conn, user.id, limit=limit, offset=offset)
     context = {
         "notes": notes[:PAGE_SIZE],
         "page_number": number,
         "has_next": len(notes) > PAGE_SIZE,
+        "query": query,
+        "max_query": service.MAX_QUERY_LENGTH,
     }
     return web.page(templates, request, "notes_list.html", context)
 
@@ -210,6 +217,13 @@ def _page_number(request: Request) -> int:
     if not value.isascii() or not value.isdigit() or not 1 <= int(value) <= MAX_PAGE:
         raise HTTPException(status_code=400)
     return int(value)
+
+
+def _search_query(request: Request) -> str:
+    query = request.query_params.get("q", "").strip()
+    if len(query) > service.MAX_QUERY_LENGTH or not query.isprintable():
+        raise HTTPException(status_code=400)
+    return query
 
 
 def _form(

@@ -20,8 +20,19 @@ wordt nooit stil overschreven.
   niet: het antwoord is hetzelfde als bij een ontbrekende notitie (404).
   - Elke query in `repo.py` filtert ook op `owner_id` (defense in depth).
   - Delen is een eigen ontwerpstap.
-- **Zoeken** gebruikt de volledige-tekstzoekfunctie van PostgreSQL. Dat komt
-  als laatste stap. Mappen en tags komen later, of niet.
+- **Zoeken** gebruikt de volledige-tekstzoekfunctie van PostgreSQL, zonder
+  dependency (migratie 021). Mappen en tags komen later, of niet.
+  - PostgreSQL houdt de kolom `search` zelf bij. Een treffer in de titel
+    weegt zwaarder dan een in de tekst.
+  - De taalinstelling is `dutch`. Woorden als "de" en "het" tellen niet mee,
+    en regelmatige vormen worden samengevoegd ("boeken" vindt "boek").
+    Onregelmatige vormen niet: "huizen" vindt "huis" niet, en "fietsen"
+    vindt "fiets" niet. Een half woord vindt niets.
+  - De zoekterm gaat via `websearch_to_tsquery`. Die accepteert alles wat
+    iemand typt (`"melk brood" -kaas`) en geeft nooit een syntaxfout. De
+    zoekterm is een gewone SQL-parameter.
+  - Er zijn geen gemarkeerde fragmenten (`ts_headline`): die geven
+    HTML-achtige tekst terug, en dat is een onnodig XSS-risico.
 - **Datamodel** (migratie 020): `id`, `owner_id`, `title`, `body`,
   `revision`, `deleted_at`, `created_at` en `updated_at`.
   - De trigger `set_sync_columns` zet de revisie en de tijdstempels.
