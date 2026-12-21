@@ -291,6 +291,13 @@ async def revoke_session(conn: Conn, token_hash: bytes) -> uuid.UUID | None:
     return None if row is None else row[0]
 
 
+async def purge_sessions(conn: Conn) -> None:
+    # A revoked or expired session can never be used again: nothing to keep.
+    await conn.execute(
+        "DELETE FROM sessions WHERE expires_at <= now() OR revoked_at IS NOT NULL"
+    )
+
+
 async def revoke_user_sessions(
     conn: Conn, user_id: uuid.UUID, keep_token_hash: bytes | None = None
 ) -> None:

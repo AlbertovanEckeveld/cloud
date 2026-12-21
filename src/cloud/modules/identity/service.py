@@ -1257,6 +1257,21 @@ async def remove_member(
 # --- helpers ----------------------------------------------------------------
 
 
+async def purge_expired(conn: Conn) -> None:
+    """The daily clean-up of identity: whatever can no longer be used.
+
+    Most of these are also purged on the way, when new rows are written; this
+    catches the tables nobody writes to for a while.
+    """
+    await repo.purge_sessions(conn)
+    await repo.purge_challenges(conn)
+    await repo.purge_passkey_login_challenges(conn)
+    await repo.purge_login_failures(conn, THROTTLE_WINDOW)
+    await repo.purge_authorization_codes(conn)
+    await repo.purge_access_tokens(conn)
+    await repo.purge_refresh_families(conn)
+
+
 async def _authorize_platform(
     conn: Conn, actor_id: uuid.UUID, permission: PlatformPermission
 ) -> User:

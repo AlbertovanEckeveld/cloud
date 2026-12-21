@@ -266,3 +266,28 @@ async def test_changing_your_password_ends_your_other_sessions(
 
     assert await service.resolve_session(db, current) == alice
     assert await service.resolve_session(db, other) is None
+
+
+# --- the daily clean-up -------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_daily_purge_removes_expired_and_revoked_sessions(
+    db: Conn, alice: User
+) -> None:
+    live, expired, revoked = [await login(db) for _ in range(3)]
+    await db.execute(
+        "UPDATE sessions SET expires_at = now() WHERE token_hash = %s",
+        [hashlib.sha256(expired.encode()).digest()],
+    )
+    await db.execute(
+        "UPDATE sessions SET revoked_at = now() WHERE token_hash = %s",
+        [hashlib.sha256(revoked.encode()).digest()],
+    )
+
+    await service.purge_expired(db)
+
+    cursor = await db.execute(
+        "SELECT token_hash FROM sessions WHERE user_id = %s", [alice.id]
+    )
+    assert await cursor.fetchall() == [(hashlib.sha256(live.encode()).digest(),)]

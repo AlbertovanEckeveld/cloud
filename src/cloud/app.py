@@ -1,8 +1,9 @@
 """Composition root: builds the ASGI app from config and the modules."""
 
+import asyncio
 import os
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import TypedDict
 
 from starlette.applications import Starlette
@@ -12,12 +13,14 @@ from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 
+from cloud.core.audit import purge_old_events
 from cloud.core.auth import AuthMiddleware, CurrentUser
 from cloud.core.config import Config, Secret, load_config
 from cloud.core.csrf import OriginCheckMiddleware
 from cloud.core.db import Pool, create_pool, open_pool
 from cloud.core.errors import ErrorMiddleware, http_exception_handler
 from cloud.core.logging import RequestLogMiddleware, configure_logging
+from cloud.core.maintenance import run_daily
 from cloud.core.migrations import SCHEMA_VERSION, check_schema_version
 from cloud.core.security_headers import SecurityHeadersMiddleware
 from cloud.modules.identity import oidc_routes, passwords, signing_keys
@@ -70,6 +73,7 @@ def create_app(config: Config) -> Starlette:
         # First: without a usable signing key the app must not start at all.
         keys = signing_keys.load(config.signing_keys_dir)
         pool = create_pool(config.database_url)
+        cleanup: asyncio.Task[None] | None = None
         try:
             await open_pool(pool)
             # Before any request: a half-migrated database gives errors at
@@ -77,6 +81,9 @@ def create_app(config: Config) -> Starlette:
             async with pool.connection() as conn:
                 await check_schema_version(conn, SCHEMA_VERSION)
             await passwords.prewarm()
+            cleanup = asyncio.create_task(
+                run_daily(pool, [purge_old_events, identity.purge_expired])
+            )
             yield {
                 "db_pool": pool,
                 "mfa_key": config.mfa_key,
@@ -84,6 +91,10 @@ def create_app(config: Config) -> Starlette:
                 "signing_keys": keys,
             }
         finally:
+            if cleanup is not None:
+                cleanup.cancel()
+                with suppress(asyncio.CancelledError):
+                    await cleanup
             await pool.close()
 
     routes = [

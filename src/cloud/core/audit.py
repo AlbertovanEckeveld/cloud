@@ -88,3 +88,14 @@ def _check_details(details: Mapping[str, DetailValue]) -> None:
             raise AuditError("details values must be flat scalars")
     if len(json.dumps(dict(details))) > MAX_DETAILS_BYTES:
         raise AuditError("details are too large")
+
+
+async def purge_old_events(conn: AsyncConnection[TupleRow]) -> None:
+    """Delete what is older than the retention period (one year).
+
+    The same interval as the append_only trigger (migration 002), which
+    refuses to delete anything younger.
+    """
+    await conn.execute(
+        "DELETE FROM audit_events WHERE created_at < now() - interval '1 year'"
+    )
