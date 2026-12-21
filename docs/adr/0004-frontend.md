@@ -43,8 +43,15 @@ met een licht, donker en systeemthema. De CSP is streng
   functies die nog niet bestaan.
 
 - **De app-shell** zit in `core/templates/base.html` en bestaat uit een
-  sidebar, een topbar met de huidige pagina, de gebruiker en Uitloggen, en
-  een skip-link.
+  sidebar, een topbar met de huidige pagina en de gebruiker, en een
+  skip-link.
+  - Het eigen account (Beveiliging, Apps met toegang, Weergave en
+    Uitloggen) zit niet in de sidebar maar in een menu onder de naam in de
+    topbar. Dat menu is ook een native `popover`. Dit wijkt bewust af van
+    `docs/frontend-design.md`, dat "user account access" in de sidebar
+    noemt: de sidebar blijft zo voor de apps zelf.
+  - Een beheerder die nog in de MFA-setup zit, ziet in dat menu alleen
+    Uitloggen.
   - Pagina's buiten de app (inloggen, toestemming, de OAuth-meldingen)
     gebruiken `plain.html`, zonder menu.
   - De breedte bepaalt de vorm: vanaf 1024px de hele sidebar, vanaf 720px
@@ -55,7 +62,8 @@ met een licht, donker en systeemthema. De CSP is streng
     bewaarde voorkeur en JavaScript.
 - **Het menu komt uit de composition root.** Elke module levert
   `NavGroup`s, `app.py` geeft ze via de app-state door en core toont ze.
-  Er staan alleen pagina's in die bestaan. De groep Beheer is verborgen
+  Het accountmenu komt op dezelfde manier binnen, als aparte
+  `account_menu`. Er staan alleen pagina's in die bestaan. De groep Beheer is verborgen
   voor wie geen platformbeheerder is, maar dat is gemak, geen beveiliging:
   elke pagina controleert de toegang zelf. Een beheerder die nog in de
   MFA-setup zit, ziet geen menu.

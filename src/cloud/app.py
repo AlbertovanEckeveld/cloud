@@ -46,6 +46,7 @@ class AppState(TypedDict):
     public_origin: str
     signing_keys: signing_keys.SigningKeys
     navigation: tuple[ui.NavGroup, ...]
+    account_menu: ui.NavGroup
 
 
 async def healthz(request: Request) -> PlainTextResponse:
@@ -98,6 +99,7 @@ def create_app(config: Config) -> Starlette:
                 "signing_keys": keys,
                 # The menu: each module's part, in this order.
                 "navigation": identity_routes.NAVIGATION,
+                "account_menu": identity_routes.ACCOUNT_MENU,
             }
         finally:
             if cleanup is not None:

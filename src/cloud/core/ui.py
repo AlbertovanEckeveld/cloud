@@ -118,8 +118,12 @@ def _shell_context(request: Request) -> dict[str, object]:
     # a prefix no page uses.
     user = current_user(request)
     navigation: Sequence[NavGroup] = getattr(request.state, "navigation", ())
+    account: NavGroup | None = getattr(request.state, "account_menu", None)
+    path = request.url.path
+    shown_account = navigation_for((account,) if account else (), user, path)
     return {
         "theme": theme_of(request),
         "shell_user": user,
-        "shell_nav": navigation_for(navigation, user, request.url.path),
+        "shell_nav": navigation_for(navigation, user, path),
+        "shell_account": shown_account[0].items if shown_account else (),
     }

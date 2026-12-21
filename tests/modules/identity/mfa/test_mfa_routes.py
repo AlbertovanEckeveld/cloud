@@ -405,6 +405,7 @@ async def test_an_admin_held_at_setup_gets_no_menu(
     # Every menu link would only lead back here; logging out stays possible.
     assert b'class="sidebar"' not in page.body
     assert b'action="/logout"' in page.body
+    assert b'<a href="/account/' not in page.body.split(b"<main")[0]
 
 
 @pytest.mark.asyncio

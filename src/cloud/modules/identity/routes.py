@@ -29,14 +29,6 @@ NAVIGATION = (
         ),
     ),
     ui.NavGroup(
-        "Account",
-        (
-            ui.NavItem("/account/mfa", "Beveiliging", "shield-check"),
-            ui.NavItem("/account/apps", "Apps met toegang", "app-window"),
-            ui.NavItem("/account/appearance", "Weergave", "palette"),
-        ),
-    ),
-    ui.NavGroup(
         "Beheer",
         (
             ui.NavItem("/admin/users", "Gebruikers", "users"),
@@ -44,6 +36,16 @@ NAVIGATION = (
             ui.NavItem("/admin/clients", "Apps (OIDC)", "key-round"),
         ),
         admin_only=True,
+    ),
+)
+
+# One's own account: under the name in the topbar, not in the sidebar.
+ACCOUNT_MENU = ui.NavGroup(
+    None,
+    (
+        ui.NavItem("/account/mfa", "Beveiliging", "shield-check"),
+        ui.NavItem("/account/apps", "Apps met toegang", "app-window"),
+        ui.NavItem("/account/appearance", "Weergave", "palette"),
     ),
 )
 

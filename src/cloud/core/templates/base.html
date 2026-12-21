@@ -46,11 +46,24 @@
         {% endif %}
         <p class="topbar-title">{{ self.title() }}</p>
         {% if shell_user %}
-          <div class="user-menu">
-            <span class="user-name">{{ icon("circle-user") }}<span>{{ shell_user.display_name }}</span></span>
+          {#- One's own account, behind the name: a popover again, so it
+              opens and closes (Escape, a click outside) without a script. -#}
+          <button class="account-button" type="button" popovertarget="account-menu">
+            {{- icon("circle-user") }}<span class="account-name">{{ shell_user.display_name }}</span>
+            {{- icon("chevron-down") }}</button>
+          <div class="account-menu" id="account-menu" popover>
+            <p class="account-menu-name">{{ shell_user.display_name }}</p>
+            {% if shell_account %}
+              <ul aria-label="Account">
+                {% for entry in shell_account %}
+                  <li><a href="{{ entry.item.href }}"{% if entry.current %} aria-current="page"{% endif %}>
+                    {{- icon(entry.item.icon) }}<span>{{ entry.item.label }}</span></a></li>
+                {% endfor %}
+              </ul>
+            {% endif %}
             <form method="post" action="/logout">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <button class="button-ghost" type="submit">{{ icon("log-out") }}<span class="logout-label">Uitloggen</span></button>
+              <button type="submit">{{ icon("log-out") }}<span>Uitloggen</span></button>
             </form>
           </div>
         {% endif %}
