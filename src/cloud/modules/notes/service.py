@@ -1,60 +1,79 @@
-"""Notes: a user's own plain-text notes (ADR-0006).
+"""Notes: a user's own Markdown notes in a tree of folders (ADR-0006).
 
-Only the owner can see or change a note. For anyone else it does not exist,
-so the answer never tells which ids are in use. A change names the revision
-it started from and is refused when the note changed since: never silently
-overwritten (ADR-0002).
+Only the owner can see or change a note or folder. For anyone else it does
+not exist, so the answer never tells which ids are in use. A change names
+the revision it started from and is refused when the row changed since:
+never silently overwritten (ADR-0002).
 """
 
 import re
 import uuid
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 
 from psycopg import AsyncConnection
+from psycopg.errors import UniqueViolation
 from psycopg.rows import TupleRow
 
 from cloud.core.audit import AuditEvent, Outcome, record
 from cloud.modules.notes import repo
-from cloud.modules.notes.models import Note, NoteSummary
+from cloud.modules.notes.errors import (
+    FolderConflictError,
+    FolderNotEmptyError,
+    FolderNotFoundError,
+    InvalidMoveError,
+    InvalidNoteError,
+    LimitReachedError,
+    NameTakenError,
+    NoteConflictError,
+    NoteNotFoundError,
+)
+from cloud.modules.notes.models import Folder, FolderNode, Note, NoteSummary, Tree
 
 type Conn = AsyncConnection[TupleRow]
 
 MAX_TITLE_LENGTH = 200
+MAX_FOLDER_NAME_LENGTH = 100
 # 15000 characters of up to 4 bytes still fit the app's 64 KB request limit
 # in a multipart form (ADR-0006); the database allows up to 100000.
 MAX_BODY_LENGTH = 15_000
 MAX_QUERY_LENGTH = 200
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 100
+# Enough for any real use, and a bound on what one user can make the server do.
+MAX_NOTES = 10_000
+MAX_FOLDERS = 1_000
+MAX_FOLDER_DEPTH = 10
 
 # Control characters can hide text or act on a terminal that shows it.
-# A title is one line; a body keeps its tabs and newlines.
-_TITLE_FORBIDDEN = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _BODY_FORBIDDEN = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+# These would break a [[link|alias]], #heading or ^block reference, or a path.
+_NAME_FORBIDDEN = re.compile(r"[\[\]#^|\\/]")
 
 
-class InvalidNoteError(Exception):
-    """The title, body or page is not acceptable; the message says why."""
-
-
-class NoteNotFoundError(Exception):
-    """Missing, deleted, or someone else's: deliberately the same answer."""
-
-
-class NoteConflictError(Exception):
-    """The note changed since the revision the change started from."""
-
-    def __init__(self, current: Note) -> None:
-        super().__init__("the note changed in the meantime")
-        self.current = current
+# --- notes -----------------------------------------------------------------------
 
 
 async def create_note(
-    conn: Conn, owner_id: uuid.UUID, *, title: str, body: str
+    conn: Conn,
+    owner_id: uuid.UUID,
+    *,
+    title: str,
+    body: str,
+    folder_id: uuid.UUID | None = None,
 ) -> Note:
-    note = await repo.insert_note(
-        conn, uuid.uuid7(), owner_id, _check_title(title), _check_body(body)
-    )
-    await _audit(conn, "notes.created", owner_id, note.id)
+    async with conn.transaction():  # see _unique_name
+        title, body = _check_title(title), _check_body(body)
+        if folder_id is not None:
+            await _live_folder(conn, owner_id, folder_id, repo.Lock.SHARE)
+        if await repo.count_notes(conn, owner_id) >= MAX_NOTES:
+            raise LimitReachedError
+        async with _unique_name(conn):
+            note = await repo.insert_note(
+                conn, uuid.uuid7(), owner_id, folder_id, title, body
+            )
+        await _audit(conn, "notes.created", owner_id, "note", note.id)
     return note
 
 
@@ -72,8 +91,8 @@ async def list_notes(
     limit: int = DEFAULT_PAGE_SIZE,
     offset: int = 0,
 ) -> list[NoteSummary]:
-    if not 1 <= limit <= MAX_PAGE_SIZE or offset < 0:
-        raise InvalidNoteError("invalid page")
+    """One's own notes, most recently changed first."""
+    _check_page(limit, offset)
     return await repo.list_notes(conn, owner_id, limit=limit, offset=offset)
 
 
@@ -87,10 +106,9 @@ async def search_notes(
 ) -> list[NoteSummary]:
     """One's own notes that match, best match first."""
     query = query.strip()
-    if not query or len(query) > MAX_QUERY_LENGTH or _TITLE_FORBIDDEN.search(query):
+    if not query or len(query) > MAX_QUERY_LENGTH or _CONTROL.search(query):
         raise InvalidNoteError("invalid search")
-    if not 1 <= limit <= MAX_PAGE_SIZE or offset < 0:
-        raise InvalidNoteError("invalid page")
+    _check_page(limit, offset)
     return await repo.search_notes(conn, owner_id, query, limit=limit, offset=offset)
 
 
@@ -103,24 +121,184 @@ async def update_note(
     title: str,
     body: str,
 ) -> Note:
-    note = await repo.update_note(
-        conn, owner_id, note_id, base_revision, _check_title(title), _check_body(body)
-    )
-    if note is None:
-        raise await _why_not_changed(conn, owner_id, note_id)
-    await _audit(conn, "notes.updated", owner_id, note.id)
+    async with conn.transaction():  # see _unique_name
+        title, body = _check_title(title), _check_body(body)
+        async with _unique_name(conn):
+            note = await repo.update_note(
+                conn, owner_id, note_id, base_revision, title, body
+            )
+        if note is None:
+            raise await _why_note_unchanged(conn, owner_id, note_id)
+        await _audit(conn, "notes.updated", owner_id, "note", note.id)
+    return note
+
+
+async def move_note(
+    conn: Conn,
+    owner_id: uuid.UUID,
+    note_id: uuid.UUID,
+    *,
+    base_revision: int,
+    folder_id: uuid.UUID | None,
+) -> Note:
+    """Into another folder, or to the top (None)."""
+    async with conn.transaction():  # see _unique_name
+        if folder_id is not None:
+            await _live_folder(conn, owner_id, folder_id, repo.Lock.SHARE)
+        async with _unique_name(conn):
+            note = await repo.move_note(
+                conn, owner_id, note_id, base_revision, folder_id
+            )
+        if note is None:
+            raise await _why_note_unchanged(conn, owner_id, note_id)
+        await _audit(conn, "notes.moved", owner_id, "note", note.id)
     return note
 
 
 async def delete_note(
     conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID, *, base_revision: int
 ) -> None:
-    if not await repo.delete_note(conn, owner_id, note_id, base_revision):
-        raise await _why_not_changed(conn, owner_id, note_id)
-    await _audit(conn, "notes.deleted", owner_id, note_id)
+    async with conn.transaction():  # see _unique_name
+        if not await repo.delete_note(conn, owner_id, note_id, base_revision):
+            raise await _why_note_unchanged(conn, owner_id, note_id)
+        await _audit(conn, "notes.deleted", owner_id, "note", note_id)
 
 
-async def _why_not_changed(
+# --- folders ---------------------------------------------------------------------
+
+
+async def create_folder(
+    conn: Conn, owner_id: uuid.UUID, *, name: str, parent_id: uuid.UUID | None = None
+) -> Folder:
+    async with conn.transaction():  # see _unique_name
+        name = _check_name(name, MAX_FOLDER_NAME_LENGTH)
+        folders = await repo.all_folders(conn, owner_id)
+        if len(folders) >= MAX_FOLDERS:
+            raise LimitReachedError
+        if parent_id is not None:
+            await _live_folder(conn, owner_id, parent_id, repo.Lock.SHARE)
+            if _depth(_parents(folders), parent_id) + 1 > MAX_FOLDER_DEPTH:
+                raise InvalidMoveError
+        async with _unique_name(conn):
+            folder = await repo.insert_folder(
+                conn, uuid.uuid7(), owner_id, parent_id, name
+            )
+        await _audit(conn, "notes.folder_created", owner_id, "note_folder", folder.id)
+    return folder
+
+
+async def get_folder(conn: Conn, owner_id: uuid.UUID, folder_id: uuid.UUID) -> Folder:
+    return await _live_folder(conn, owner_id, folder_id, repo.Lock.NONE)
+
+
+async def rename_folder(
+    conn: Conn,
+    owner_id: uuid.UUID,
+    folder_id: uuid.UUID,
+    *,
+    base_revision: int,
+    name: str,
+) -> Folder:
+    async with conn.transaction():  # see _unique_name
+        name = _check_name(name, MAX_FOLDER_NAME_LENGTH)
+        async with _unique_name(conn):
+            folder = await repo.rename_folder(
+                conn, owner_id, folder_id, base_revision, name
+            )
+        if folder is None:
+            raise await _why_folder_unchanged(conn, owner_id, folder_id)
+        await _audit(conn, "notes.folder_renamed", owner_id, "note_folder", folder.id)
+    return folder
+
+
+async def move_folder(
+    conn: Conn,
+    owner_id: uuid.UUID,
+    folder_id: uuid.UUID,
+    *,
+    base_revision: int,
+    parent_id: uuid.UUID | None,
+) -> Folder:
+    """Into another folder, or to the top (None); never into itself."""
+    async with conn.transaction():  # see _unique_name
+        # All the user's folders, locked: two moves at once cannot make a loop
+        # that neither would make alone.
+        folders = await repo.all_folders(conn, owner_id, repo.Lock.UPDATE)
+        parents = _parents(folders)
+        if folder_id not in parents:
+            raise FolderNotFoundError
+        if parent_id is not None:
+            if parent_id not in parents:
+                raise FolderNotFoundError
+            if folder_id in _ancestors(parents, parent_id):
+                raise InvalidMoveError
+            height = _height(_children(folders), folder_id)
+            if _depth(parents, parent_id) + height > MAX_FOLDER_DEPTH:
+                raise InvalidMoveError
+        async with _unique_name(conn):
+            folder = await repo.move_folder(
+                conn, owner_id, folder_id, base_revision, parent_id
+            )
+        if folder is None:
+            raise await _why_folder_unchanged(conn, owner_id, folder_id)
+        await _audit(conn, "notes.folder_moved", owner_id, "note_folder", folder.id)
+    return folder
+
+
+async def delete_folder(
+    conn: Conn, owner_id: uuid.UUID, folder_id: uuid.UUID, *, base_revision: int
+) -> None:
+    """Only an empty folder: nothing is lost before there is a trash."""
+    async with conn.transaction():  # see _unique_name
+        # Locked first: no note can be put in it between the check and the delete.
+        folder = await _live_folder(conn, owner_id, folder_id, repo.Lock.UPDATE)
+        if folder.revision != base_revision:
+            raise FolderConflictError(folder)
+        if not await repo.folder_is_empty(conn, owner_id, folder_id):
+            raise FolderNotEmptyError
+        await repo.delete_folder(conn, owner_id, folder_id, base_revision)
+        await _audit(conn, "notes.folder_deleted", owner_id, "note_folder", folder_id)
+
+
+async def tree(conn: Conn, owner_id: uuid.UUID) -> Tree:
+    """All of one's folders and notes, nested and sorted by name."""
+    folders = await repo.all_folders(conn, owner_id)
+    notes = await repo.all_notes(conn, owner_id)
+    return build_tree(folders, notes)
+
+
+def build_tree(folders: list[Folder], notes: list[NoteSummary]) -> Tree:
+    children = _children(folders)
+    notes_in: dict[uuid.UUID | None, list[NoteSummary]] = {}
+    for note in notes:
+        notes_in.setdefault(note.folder_id, []).append(note)
+
+    def node(folder: Folder) -> FolderNode:
+        return FolderNode(
+            folder=folder,
+            folders=tuple(node(child) for child in children.get(folder.id, [])),
+            notes=tuple(notes_in.get(folder.id, [])),
+        )
+
+    return Tree(
+        folders=tuple(node(f) for f in children.get(None, [])),
+        notes=tuple(notes_in.get(None, [])),
+    )
+
+
+# --- helpers ---------------------------------------------------------------------
+
+
+async def _live_folder(
+    conn: Conn, owner_id: uuid.UUID, folder_id: uuid.UUID, lock: repo.Lock
+) -> Folder:
+    folder = await repo.get_folder(conn, owner_id, folder_id, lock)
+    if folder is None:
+        raise FolderNotFoundError
+    return folder
+
+
+async def _why_note_unchanged(
     conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID
 ) -> NoteNotFoundError | NoteConflictError:
     current = await repo.get_note(conn, owner_id, note_id)
@@ -129,15 +307,81 @@ async def _why_not_changed(
     return NoteConflictError(current)
 
 
+async def _why_folder_unchanged(
+    conn: Conn, owner_id: uuid.UUID, folder_id: uuid.UUID
+) -> FolderNotFoundError | FolderConflictError:
+    current = await repo.get_folder(conn, owner_id, folder_id)
+    if current is None:
+        return FolderNotFoundError()
+    return FolderConflictError(current)
+
+
+@asynccontextmanager
+async def _unique_name(conn: Conn) -> AsyncIterator[None]:
+    # A savepoint: the failed statement must not abort the whole transaction.
+    # Only inside a transaction: on an idle connection conn.transaction()
+    # starts one of its own and commits it at the end of this block, before
+    # the audit event. So every function that changes something opens one.
+    try:
+        async with conn.transaction():
+            yield
+    except UniqueViolation:
+        raise NameTakenError from None
+
+
+def _parents(folders: list[Folder]) -> dict[uuid.UUID, uuid.UUID | None]:
+    return {f.id: f.parent_id for f in folders}
+
+
+def _children(folders: list[Folder]) -> dict[uuid.UUID | None, list[Folder]]:
+    children: dict[uuid.UUID | None, list[Folder]] = {}
+    for folder in folders:  # already sorted by name
+        children.setdefault(folder.parent_id, []).append(folder)
+    return children
+
+
+def _ancestors(
+    parents: Mapping[uuid.UUID, uuid.UUID | None], folder_id: uuid.UUID
+) -> list[uuid.UUID]:
+    """The folder itself and every folder above it."""
+    chain: list[uuid.UUID] = []
+    current: uuid.UUID | None = folder_id
+    # Bounded: a loop in the data (which the rules prevent) cannot hang us.
+    while current is not None and len(chain) <= MAX_FOLDERS:
+        chain.append(current)
+        current = parents.get(current)
+    return chain
+
+
+def _depth(parents: Mapping[uuid.UUID, uuid.UUID | None], folder_id: uuid.UUID) -> int:
+    return len(_ancestors(parents, folder_id))
+
+
+def _height(
+    children: Mapping[uuid.UUID | None, list[Folder]], folder_id: uuid.UUID
+) -> int:
+    below = children.get(folder_id, [])
+    return 1 + max((_height(children, child.id) for child in below), default=0)
+
+
+def _check_page(limit: int, offset: int) -> None:
+    if not 1 <= limit <= MAX_PAGE_SIZE or offset < 0:
+        raise InvalidNoteError("invalid page")
+
+
+def _check_name(value: str, max_length: int) -> str:
+    value = value.strip()
+    if not value:
+        raise InvalidNoteError("a name is required")
+    if len(value) > max_length:
+        raise InvalidNoteError(f"a name is at most {max_length} characters")
+    if _CONTROL.search(value) or _NAME_FORBIDDEN.search(value):
+        raise InvalidNoteError("a name is one line without [ ] # ^ | \\ /")
+    return value
+
+
 def _check_title(title: str) -> str:
-    title = title.strip()
-    if len(title) > MAX_TITLE_LENGTH:
-        raise InvalidNoteError(
-            f"the title is longer than {MAX_TITLE_LENGTH} characters"
-        )
-    if _TITLE_FORBIDDEN.search(title):
-        raise InvalidNoteError("the title must be one line of plain text")
-    return title
+    return _check_name(title, MAX_TITLE_LENGTH)
 
 
 def _check_body(body: str) -> str:
@@ -151,16 +395,20 @@ def _check_body(body: str) -> str:
 
 
 async def _audit(
-    conn: Conn, action: str, owner_id: uuid.UUID, note_id: uuid.UUID
+    conn: Conn,
+    action: str,
+    owner_id: uuid.UUID,
+    target_type: str,
+    target_id: uuid.UUID,
 ) -> None:
-    # Only the id: a title or text is personal data and stays out of the log.
+    # Only the id: a title, name or text is personal data and stays out.
     await record(
         conn,
         AuditEvent(
             action=action,
             outcome=Outcome.SUCCESS,
             actor_id=owner_id,
-            target_type="note",
-            target_id=str(note_id),
+            target_type=target_type,
+            target_id=str(target_id),
         ),
     )

@@ -466,3 +466,321 @@ fieldset label input {
   flex: 1 1 320px;
   max-width: var(--container-narrow);
 }
+
+/* --- Split: a side pane (a tree) beside the page -------------------------------- */
+
+/* Pages with a side pane use the full width of the workspace. */
+.workspace main.main-wide {
+  max-width: none;
+}
+
+.split {
+  display: grid;
+  grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
+  grid-template-areas: "side main";
+  gap: var(--space-2xl);
+  align-items: start;
+}
+
+.split-main {
+  grid-area: main;
+  min-width: 0;
+  max-width: var(--container-content);
+}
+
+.split-side {
+  grid-area: side;
+  position: sticky;
+  top: var(--space-lg);
+  max-height: calc(100vh - var(--topbar-height) - var(--space-2xl));
+  overflow-y: auto;
+  padding-right: var(--space-sm);
+  border-right: 1px solid var(--border);
+}
+
+/* On a small screen the page first, the side pane below it. */
+@media (max-width: 1023.98px) {
+  .split {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "main" "side";
+  }
+
+  .split-side {
+    position: static;
+    max-height: none;
+    padding: var(--space-lg) 0 0;
+    border-right: 0;
+    border-top: 1px solid var(--border);
+  }
+}
+
+.tree-search {
+  margin: 0 0 var(--space-md);
+}
+
+.tree-search input {
+  max-width: none;
+}
+
+.tree-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  margin: 0 0 var(--space-lg);
+}
+
+.tree-actions .button {
+  flex: 1 1 auto;
+  justify-content: center;
+  padding-inline: var(--space-md);
+  font-size: var(--text-secondary);
+}
+
+/* --- Tree: folders that open and close (native details), with notes ------------ */
+
+.tree ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tree ul ul {
+  margin-left: var(--space-md);
+  padding-left: var(--space-sm);
+  border-left: 1px solid var(--border);
+}
+
+.tree summary {
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  list-style: none;
+}
+
+.tree summary::-webkit-details-marker {
+  display: none;
+}
+
+/* The arrow that opens and closes a folder; the link beside it opens its page. */
+.tree summary::before {
+  content: "›";
+  flex: none;
+  width: var(--space-lg);
+  color: var(--muted);
+  text-align: center;
+  transition: transform var(--duration-fast) var(--easing);
+}
+
+.tree details[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+/* Notes line up with the folder names, past the arrow. */
+.tree li > a {
+  margin-left: var(--space-lg);
+}
+
+.tree summary:hover {
+  background: var(--surface-secondary);
+}
+
+.tree a {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  color: var(--foreground);
+  font-size: var(--text-secondary);
+  text-decoration: none;
+}
+
+.tree a span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree a .icon {
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+}
+
+.tree a:hover {
+  background: var(--surface-secondary);
+}
+
+.tree a[aria-current="page"] {
+  background: var(--primary-subtle);
+  color: var(--primary);
+  font-weight: var(--weight-medium);
+}
+
+.tree a[aria-current="page"] .icon {
+  color: var(--primary);
+}
+
+/* --- Breadcrumb: where a page is ------------------------------------------------- */
+
+.breadcrumb ol {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0 0 var(--space-md);
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-secondary);
+}
+
+.breadcrumb li + li::before {
+  content: "/";
+  padding: 0 var(--space-sm);
+  color: var(--muted);
+}
+
+.breadcrumb a {
+  color: var(--foreground-secondary);
+  text-decoration: none;
+}
+
+.breadcrumb a:hover {
+  color: var(--primary);
+}
+
+/* A page title with its actions beside it. */
+.page-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.page-header-actions h1 {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-bottom: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A link with an icon in front, as in a list of folders and notes. */
+.icon-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.icon-link .icon {
+  color: var(--muted);
+}
+
+/* --- Markdown: a note as it reads ------------------------------------------------ */
+
+.markdown {
+  max-width: 75ch;
+  margin-bottom: var(--space-xl);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.markdown > :first-child {
+  margin-top: 0;
+}
+
+.markdown h1,
+.markdown h2,
+.markdown h3,
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+  margin: var(--space-xl) 0 var(--space-sm);
+}
+
+.markdown h1 {
+  font-size: var(--text-section-title);
+}
+
+.markdown h2 {
+  font-size: var(--text-card-title);
+}
+
+.markdown h3,
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+  display: block;
+  font-size: var(--text-body);
+}
+
+.markdown p,
+.markdown ul,
+.markdown ol,
+.markdown blockquote,
+.markdown pre,
+.markdown table {
+  margin: 0 0 var(--space-md);
+}
+
+.markdown ul,
+.markdown ol {
+  padding-left: var(--space-xl);
+}
+
+.markdown li > ul,
+.markdown li > ol {
+  margin-bottom: 0;
+}
+
+/* Task lists: the boxes are shown, not ticked here (that is the editor's).
+   The box takes the place of the bullet; other items keep theirs. */
+.markdown .task-list-item {
+  list-style: none;
+}
+
+.markdown .task-list-item-checkbox {
+  margin: 0 var(--space-sm) 0 calc(-1 * var(--space-lg));
+  vertical-align: middle;
+}
+
+.markdown blockquote {
+  padding: var(--space-xs) var(--space-lg);
+  border-left: 3px solid var(--border-strong);
+  color: var(--foreground-secondary);
+}
+
+.markdown pre {
+  padding: var(--space-md);
+  overflow-x: auto;
+  background: var(--surface-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow-wrap: normal;
+}
+
+.markdown pre code {
+  padding: 0;
+  background: none;
+  border: 0;
+  overflow-wrap: normal;
+}
+
+.markdown hr {
+  margin: var(--space-xl) 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+.markdown table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.markdown .footnotes {
+  color: var(--foreground-secondary);
+  font-size: var(--text-secondary);
+}

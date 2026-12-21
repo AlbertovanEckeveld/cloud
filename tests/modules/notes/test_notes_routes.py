@@ -57,7 +57,7 @@ def revision_on(page: Response) -> str:
 async def edit(
     client: Client, note_id: uuid.UUID, revision: str, title: str, body: str
 ) -> Response:
-    token = await csrf_from(await client.get(f"/notes/{note_id}"))
+    token = await csrf_from(await client.get(f"/notes/{note_id}/edit"))
     return await client.post_multipart(
         f"/notes/{note_id}",
         {"csrf_token": token, "revision": revision, "title": title, "body": body},
@@ -72,7 +72,7 @@ async def test_a_note_is_created_and_shown(client: Client, username: str) -> Non
 
     note_id = await create(client, "Boodschappen", "melk\nbrood")
 
-    page = await client.get(f"/notes/{note_id}")
+    page = await client.get(f"/notes/{note_id}/edit")
     assert page.status == 200
     assert b'value="Boodschappen"' in page.body
     assert b">melk\nbrood</textarea>" in page.body
@@ -94,21 +94,21 @@ async def test_the_form_is_multipart(client: Client, username: str) -> None:
 async def test_an_edit_is_saved(client: Client, username: str) -> None:
     await client.login(username)
     note_id = await create(client, "a", "1")
-    revision = revision_on(await client.get(f"/notes/{note_id}"))
+    revision = revision_on(await client.get(f"/notes/{note_id}/edit"))
 
     response = await edit(client, note_id, revision, "b", "2")
 
     assert response.status == 303
     assert response.headers["location"] == f"/notes/{note_id}?saved=1"
     page = await client.get(f"/notes/{note_id}?saved=1")
-    assert b'value="b"' in page.body
+    assert b"<h1>b</h1>" in page.body
     assert b"Opgeslagen" in page.body
 
 
 async def test_a_note_is_deleted(client: Client, username: str) -> None:
     await client.login(username)
     note_id = await create(client, "weg", "")
-    page = await client.get(f"/notes/{note_id}")
+    page = await client.get(f"/notes/{note_id}/edit")
 
     response = await client.post(
         f"/notes/{note_id}/delete",
@@ -158,7 +158,7 @@ async def test_an_edit_on_an_old_revision_shows_both(
 ) -> None:
     await client.login(username)
     note_id = await create(client, "lijst", "begin")
-    old = revision_on(await client.get(f"/notes/{note_id}"))
+    old = revision_on(await client.get(f"/notes/{note_id}/edit"))
     assert (await edit(client, note_id, old, "lijst", "tab 1")).status == 303
 
     response = await edit(client, note_id, old, "lijst", "tab 2")
@@ -167,7 +167,7 @@ async def test_an_edit_on_an_old_revision_shows_both(
     assert b"tab 1" in response.body  # the saved version
     assert b"tab 2" in response.body  # the user's version, not lost
     assert b"lijst (conflictkopie)" in response.body
-    page = await client.get(f"/notes/{note_id}")
+    page = await client.get(f"/notes/{note_id}/edit")
     assert b">tab 1</textarea>" in page.body
 
 
@@ -176,7 +176,7 @@ async def test_a_delete_on_an_old_revision_is_refused(
 ) -> None:
     await client.login(username)
     note_id = await create(client, "a", "1")
-    page = await client.get(f"/notes/{note_id}")
+    page = await client.get(f"/notes/{note_id}/edit")
     old = revision_on(page)
     assert (await edit(client, note_id, old, "a", "2")).status == 303
 
@@ -197,7 +197,7 @@ async def test_someone_elses_note_does_not_exist(
 ) -> None:
     await client.login(username)
     note_id = await create(client, "privé", "geheim")
-    revision = revision_on(await client.get(f"/notes/{note_id}"))
+    revision = revision_on(await client.get(f"/notes/{note_id}/edit"))
     await other.login(other_username)
     token = await csrf_from(await other.get("/notes"))
 
@@ -212,7 +212,7 @@ async def test_someone_elses_note_does_not_exist(
 
     assert (update.status, delete.status) == (404, 404)
     assert "privé".encode() not in (await other.get("/notes")).body
-    assert b">geheim</textarea>" in (await client.get(f"/notes/{note_id}")).body
+    assert b">geheim</textarea>" in (await client.get(f"/notes/{note_id}/edit")).body
 
 
 # --- not logged in, forged, invalid -----------------------------------------------
@@ -249,11 +249,11 @@ async def test_without_csrf_token_refused(client: Client, username: str) -> None
 async def test_html_is_shown_as_text(client: Client, username: str) -> None:
     await client.login(username)
 
-    note_id = await create(client, "<script>alert(1)</script>", "<b>vet</b>")
+    note_id = await create(client, "<img src=x onerror=alert(1)>", "<b>vet</b>")
 
     page = await client.get(f"/notes/{note_id}")
-    assert b"<script>alert(1)" not in page.body
-    assert b"&lt;script&gt;" in page.body
+    assert b"<img src=x" not in page.body
+    assert b"&lt;img src=x onerror=alert(1)&gt;" in page.body
     assert b"&lt;b&gt;vet&lt;/b&gt;" in page.body
 
 
@@ -347,9 +347,10 @@ async def test_search_shows_matches_only(client: Client, username: str) -> None:
 
     page = await client.get("/notes?q=brood")
 
+    # The results; the tree beside them still shows every note.
+    results = re.findall(rb'class="note-link"[^>]*>([^<]*)<', page.body)
     assert page.status == 200
-    assert b"Boodschappen" in page.body
-    assert b"Vakantie" not in page.body
+    assert results == [b"Boodschappen"]
     assert b'value="brood"' in page.body  # the search stays in the field
 
 

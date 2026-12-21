@@ -1,20 +1,11 @@
-{% extends "base.html" %}
+{% extends "notes_layout.html" %}
 {% from "_components.html" import empty %}
 {% block title %}Notities{% endblock %}
-{% block content %}
+{% block pane %}
   <header class="page-header">
-    <h1>Notities</h1>
+    <h1>{{ "Zoekresultaten" if query else "Recent gewijzigd" }}</h1>
     <p class="page-intro">Je eigen notities. Alleen jij kunt ze zien.</p>
   </header>
-  <div class="toolbar">
-    <form class="inline-form" method="get" action="/notes" role="search">
-      <label class="visually-hidden" for="q">Zoeken in notities</label>
-      <input id="q" type="search" name="q" value="{{ query }}" maxlength="{{ max_query }}"
-             placeholder="Zoeken in notities">
-      <button class="button-secondary" type="submit">Zoeken</button>
-    </form>
-    <a class="button" href="/notes/new">Nieuwe notitie</a>
-  </div>
   {#- Paging links keep the search. -#}
   {% set page_link = "/notes?" ~ ({"q": query}|urlencode ~ "&" if query else "") ~ "page=" %}
   {% if notes %}
@@ -22,7 +13,7 @@
       <ul class="item-list">
         {% for note in notes %}
           <li>
-            <span><a class="note-link" href="/notes/{{ note.id }}">{{ note.title or "Zonder titel" }}</a></span>
+            <span><a class="note-link" href="/notes/{{ note.id }}">{{ note.title }}</a></span>
             <span class="item-meta">{{ note.updated_at.strftime("%d-%m-%Y %H:%M") }}</span>
           </li>
         {% endfor %}
