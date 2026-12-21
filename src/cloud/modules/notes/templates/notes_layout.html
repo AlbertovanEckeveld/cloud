@@ -1,0 +1,31 @@
+{#- The notes screen: the tree on the side, the page beside it. On a small
+    screen the page comes first and the tree below it. -#}
+{% extends "base.html" %}
+{% from "_icon.html" import icon %}
+{% from "_tree.html" import branch %}
+{% block main_attrs %} class="main-wide"{% endblock %}
+{% block content %}
+  <div class="split">
+    <div class="split-main">
+      {% block pane %}{% endblock %}
+    </div>
+    <aside class="split-side">
+      <form class="tree-search" method="get" action="/notes" role="search">
+        <label class="visually-hidden" for="q">Zoeken in notities</label>
+        <input id="q" type="search" name="q" value="{{ query }}" maxlength="{{ max_query }}"
+               placeholder="Zoeken in notities">
+      </form>
+      <p class="tree-actions">
+        <a class="button" href="/notes/new">{{ icon("file-plus") }}<span>Nieuwe notitie</span></a>
+        <a class="button button-secondary" href="/notes/folders/new">{{ icon("folder-plus") }}<span>Nieuwe map</span></a>
+      </p>
+      <nav class="tree" aria-label="Mappen en notities">
+        {% if tree.folders or tree.notes %}
+          {{ branch(tree.folders, tree.notes, opened, current) }}
+        {% else %}
+          <p class="item-meta">Nog niets.</p>
+        {% endif %}
+      </nav>
+    </aside>
+  </div>
+{% endblock %}

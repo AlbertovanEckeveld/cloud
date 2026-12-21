@@ -11,17 +11,33 @@ wordt nooit stil overschreven.
 
 ## Besluit
 
-- **Platte tekst.** Regels en witruimte blijven zoals ze zijn. Markdown mag,
-  maar wordt niet opgemaakt. Jinja escapet alles, dus er is geen XSS-risico
-  en geen dependency nodig.
-  - Opmaak via Markdown (`markdown-it-py`) kan later als aparte stap.
-    Bestaande notities hoeven daarvoor niet te worden omgezet.
+- **Markdown, opgemaakt op de server** (N1b, `notes/markdown.py`). Het doel
+  is een notitie-app in de stijl van Obsidian; de opbouw gaat in stappen
+  (N1 fundament, N2 editor, N3 links, ...).
+  - `markdown-it-py` met `mdit-py-plugins` (beide MIT, getypeerd): de
+    CommonMark-basis plus tabellen, doorhalen, takenlijsten en voetnoten.
+  - Ruwe HTML staat uit: `<script>` of `<img onerror>` in een notitie wordt
+    tekst. Links mogen alleen `http:`, `https:`, `mailto:` of relatief zijn;
+    `javascript:`, `data:` en de rest worden gewone tekst. Externe links
+    krijgen `rel="noopener noreferrer nofollow"`.
+  - De bron blijft platte tekst in de database. Opmaak gebeurt bij het
+    tonen, dus een betere renderer vraagt geen omzetting.
+- **Mappen** (N1a, migratie 022): een boom van `note_folders`, maximaal 10
+  diep en 1.000 per gebruiker. Een map kan niet in zichzelf of in een map
+  daaronder. Alleen een lege map kan weg, tot er een prullenbak is.
+  - Een foreign key op `(owner_id, parent_id)` en `(owner_id, folder_id)`:
+    de database laat een map of notitie nooit naar de map van een ander
+    wijzen.
+- **Een titel is verplicht en uniek per map** (hoofdletters tellen niet),
+  zonder `[ ] # ^ | \ /`. Die tekens horen bij wikilinks (`[[titel|alias]]`,
+  `#kop`, `^blok`) en paden, die in N3 komen. Bestaande titels zijn in
+  migratie 022 daarop aangepast.
 - **Alleen de eigenaar ziet een notitie.** Voor iedereen anders bestaat ze
   niet: het antwoord is hetzelfde als bij een ontbrekende notitie (404).
   - Elke query in `repo.py` filtert ook op `owner_id` (defense in depth).
   - Delen is een eigen ontwerpstap.
 - **Zoeken** gebruikt de volledige-tekstzoekfunctie van PostgreSQL, zonder
-  dependency (migratie 021). Mappen en tags komen later, of niet.
+  dependency (migratie 021).
   - PostgreSQL houdt de kolom `search` zelf bij. Een treffer in de titel
     weegt zwaarder dan een in de tekst.
   - De taalinstelling is `dutch`. Woorden als "de" en "het" tellen niet mee,
@@ -54,9 +70,23 @@ wordt nooit stil overschreven.
 - **De lijst staat op revisie**, zodat het laatst gewijzigde bovenaan staat.
   Een revisie stijgt bij elke wijziging, ook binnen één transactie, en
   `updated_at` doet dat niet.
-- **Audit:** aanmaken, wijzigen en verwijderen worden vastgelegd, met alleen
-  het id van de notitie. Titel en tekst zijn persoonsgegevens en komen er
-  niet in. Lezen wordt niet gelogd.
+- **Audit:** aanmaken, wijzigen, verplaatsen en verwijderen van notities en
+  mappen worden vastgelegd, met alleen het id. Titels, namen en tekst zijn
+  persoonsgegevens en komen er niet in. Lezen wordt niet gelogd.
+- **Het scherm** (N1c): links de boom met al je mappen en notities, rechts
+  de pagina. Op een smal scherm staat de boom onder de pagina.
+  - De boom gebruikt `<details>`: mappen gaan open en dicht zonder script,
+    dus de CSP hoeft niet te veranderen.
+  - `/notes/<id>` toont de notitie opgemaakt; bewerken gebeurt op
+    `/notes/<id>/edit`. Mappen hebben een eigen pagina,
+    `/notes/folders/<id>`, met hernoemen, verplaatsen en verwijderen.
+  - Bewerken en verplaatsen in één formulier gebeuren in één transactie:
+    mislukt het verplaatsen, dan wordt ook de bewerking teruggedraaid.
+- **Elke schrijvende functie in de service opent zelf een transactie.** Een
+  `conn.transaction()` is alleen een savepoint als er al een transactie
+  loopt. Op een verbinding zonder transactie start hij er zelf een en
+  commit die aan het eind van het blok, dus vóór het audit-event. Zo blijven
+  de wijziging en het audit-event één geheel, wie de functie ook aanroept.
 - **Nog geen JSON-API voor sync.** Die komt met de desktopclient, die nog een
   aparte beslissing is (ADR-0002). De service ondersteunt revisies al.
 

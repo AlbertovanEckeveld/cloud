@@ -63,16 +63,17 @@ async def create_note(
     body: str,
     folder_id: uuid.UUID | None = None,
 ) -> Note:
-    title, body = _check_title(title), _check_body(body)
-    if folder_id is not None:
-        await _live_folder(conn, owner_id, folder_id, repo.Lock.SHARE)
-    if await repo.count_notes(conn, owner_id) >= MAX_NOTES:
-        raise LimitReachedError
-    async with _unique_name(conn):
-        note = await repo.insert_note(
-            conn, uuid.uuid7(), owner_id, folder_id, title, body
-        )
-    await _audit(conn, "notes.created", owner_id, "note", note.id)
+    async with conn.transaction():  # see _unique_name
+        title, body = _check_title(title), _check_body(body)
+        if folder_id is not None:
+            await _live_folder(conn, owner_id, folder_id, repo.Lock.SHARE)
+        if await repo.count_notes(conn, owner_id) >= MAX_NOTES:
+            raise LimitReachedError
+        async with _unique_name(conn):
+            note = await repo.insert_note(
+                conn, uuid.uuid7(), owner_id, folder_id, title, body
+            )
+        await _audit(conn, "notes.created", owner_id, "note", note.id)
     return note
 
 
@@ -120,14 +121,15 @@ async def update_note(
     title: str,
     body: str,
 ) -> Note:
-    title, body = _check_title(title), _check_body(body)
-    async with _unique_name(conn):
-        note = await repo.update_note(
-            conn, owner_id, note_id, base_revision, title, body
-        )
-    if note is None:
-        raise await _why_note_unchanged(conn, owner_id, note_id)
-    await _audit(conn, "notes.updated", owner_id, "note", note.id)
+    async with conn.transaction():  # see _unique_name
+        title, body = _check_title(title), _check_body(body)
+        async with _unique_name(conn):
+            note = await repo.update_note(
+                conn, owner_id, note_id, base_revision, title, body
+            )
+        if note is None:
+            raise await _why_note_unchanged(conn, owner_id, note_id)
+        await _audit(conn, "notes.updated", owner_id, "note", note.id)
     return note
 
 
@@ -140,22 +142,26 @@ async def move_note(
     folder_id: uuid.UUID | None,
 ) -> Note:
     """Into another folder, or to the top (None)."""
-    if folder_id is not None:
-        await _live_folder(conn, owner_id, folder_id, repo.Lock.SHARE)
-    async with _unique_name(conn):
-        note = await repo.move_note(conn, owner_id, note_id, base_revision, folder_id)
-    if note is None:
-        raise await _why_note_unchanged(conn, owner_id, note_id)
-    await _audit(conn, "notes.moved", owner_id, "note", note.id)
+    async with conn.transaction():  # see _unique_name
+        if folder_id is not None:
+            await _live_folder(conn, owner_id, folder_id, repo.Lock.SHARE)
+        async with _unique_name(conn):
+            note = await repo.move_note(
+                conn, owner_id, note_id, base_revision, folder_id
+            )
+        if note is None:
+            raise await _why_note_unchanged(conn, owner_id, note_id)
+        await _audit(conn, "notes.moved", owner_id, "note", note.id)
     return note
 
 
 async def delete_note(
     conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID, *, base_revision: int
 ) -> None:
-    if not await repo.delete_note(conn, owner_id, note_id, base_revision):
-        raise await _why_note_unchanged(conn, owner_id, note_id)
-    await _audit(conn, "notes.deleted", owner_id, "note", note_id)
+    async with conn.transaction():  # see _unique_name
+        if not await repo.delete_note(conn, owner_id, note_id, base_revision):
+            raise await _why_note_unchanged(conn, owner_id, note_id)
+        await _audit(conn, "notes.deleted", owner_id, "note", note_id)
 
 
 # --- folders ---------------------------------------------------------------------
@@ -164,17 +170,20 @@ async def delete_note(
 async def create_folder(
     conn: Conn, owner_id: uuid.UUID, *, name: str, parent_id: uuid.UUID | None = None
 ) -> Folder:
-    name = _check_name(name, MAX_FOLDER_NAME_LENGTH)
-    folders = await repo.all_folders(conn, owner_id)
-    if len(folders) >= MAX_FOLDERS:
-        raise LimitReachedError
-    if parent_id is not None:
-        await _live_folder(conn, owner_id, parent_id, repo.Lock.SHARE)
-        if _depth(_parents(folders), parent_id) + 1 > MAX_FOLDER_DEPTH:
-            raise InvalidMoveError
-    async with _unique_name(conn):
-        folder = await repo.insert_folder(conn, uuid.uuid7(), owner_id, parent_id, name)
-    await _audit(conn, "notes.folder_created", owner_id, "note_folder", folder.id)
+    async with conn.transaction():  # see _unique_name
+        name = _check_name(name, MAX_FOLDER_NAME_LENGTH)
+        folders = await repo.all_folders(conn, owner_id)
+        if len(folders) >= MAX_FOLDERS:
+            raise LimitReachedError
+        if parent_id is not None:
+            await _live_folder(conn, owner_id, parent_id, repo.Lock.SHARE)
+            if _depth(_parents(folders), parent_id) + 1 > MAX_FOLDER_DEPTH:
+                raise InvalidMoveError
+        async with _unique_name(conn):
+            folder = await repo.insert_folder(
+                conn, uuid.uuid7(), owner_id, parent_id, name
+            )
+        await _audit(conn, "notes.folder_created", owner_id, "note_folder", folder.id)
     return folder
 
 
@@ -190,14 +199,15 @@ async def rename_folder(
     base_revision: int,
     name: str,
 ) -> Folder:
-    name = _check_name(name, MAX_FOLDER_NAME_LENGTH)
-    async with _unique_name(conn):
-        folder = await repo.rename_folder(
-            conn, owner_id, folder_id, base_revision, name
-        )
-    if folder is None:
-        raise await _why_folder_unchanged(conn, owner_id, folder_id)
-    await _audit(conn, "notes.folder_renamed", owner_id, "note_folder", folder.id)
+    async with conn.transaction():  # see _unique_name
+        name = _check_name(name, MAX_FOLDER_NAME_LENGTH)
+        async with _unique_name(conn):
+            folder = await repo.rename_folder(
+                conn, owner_id, folder_id, base_revision, name
+            )
+        if folder is None:
+            raise await _why_folder_unchanged(conn, owner_id, folder_id)
+        await _audit(conn, "notes.folder_renamed", owner_id, "note_folder", folder.id)
     return folder
 
 
@@ -210,27 +220,28 @@ async def move_folder(
     parent_id: uuid.UUID | None,
 ) -> Folder:
     """Into another folder, or to the top (None); never into itself."""
-    # All the user's folders, locked: two moves at once cannot make a loop
-    # that neither would make alone.
-    folders = await repo.all_folders(conn, owner_id, repo.Lock.UPDATE)
-    parents = _parents(folders)
-    if folder_id not in parents:
-        raise FolderNotFoundError
-    if parent_id is not None:
-        if parent_id not in parents:
+    async with conn.transaction():  # see _unique_name
+        # All the user's folders, locked: two moves at once cannot make a loop
+        # that neither would make alone.
+        folders = await repo.all_folders(conn, owner_id, repo.Lock.UPDATE)
+        parents = _parents(folders)
+        if folder_id not in parents:
             raise FolderNotFoundError
-        if folder_id in _ancestors(parents, parent_id):
-            raise InvalidMoveError
-        height = _height(_children(folders), folder_id)
-        if _depth(parents, parent_id) + height > MAX_FOLDER_DEPTH:
-            raise InvalidMoveError
-    async with _unique_name(conn):
-        folder = await repo.move_folder(
-            conn, owner_id, folder_id, base_revision, parent_id
-        )
-    if folder is None:
-        raise await _why_folder_unchanged(conn, owner_id, folder_id)
-    await _audit(conn, "notes.folder_moved", owner_id, "note_folder", folder.id)
+        if parent_id is not None:
+            if parent_id not in parents:
+                raise FolderNotFoundError
+            if folder_id in _ancestors(parents, parent_id):
+                raise InvalidMoveError
+            height = _height(_children(folders), folder_id)
+            if _depth(parents, parent_id) + height > MAX_FOLDER_DEPTH:
+                raise InvalidMoveError
+        async with _unique_name(conn):
+            folder = await repo.move_folder(
+                conn, owner_id, folder_id, base_revision, parent_id
+            )
+        if folder is None:
+            raise await _why_folder_unchanged(conn, owner_id, folder_id)
+        await _audit(conn, "notes.folder_moved", owner_id, "note_folder", folder.id)
     return folder
 
 
@@ -238,14 +249,15 @@ async def delete_folder(
     conn: Conn, owner_id: uuid.UUID, folder_id: uuid.UUID, *, base_revision: int
 ) -> None:
     """Only an empty folder: nothing is lost before there is a trash."""
-    # Locked first: no note can be put in it between the check and the delete.
-    folder = await _live_folder(conn, owner_id, folder_id, repo.Lock.UPDATE)
-    if folder.revision != base_revision:
-        raise FolderConflictError(folder)
-    if not await repo.folder_is_empty(conn, owner_id, folder_id):
-        raise FolderNotEmptyError
-    await repo.delete_folder(conn, owner_id, folder_id, base_revision)
-    await _audit(conn, "notes.folder_deleted", owner_id, "note_folder", folder_id)
+    async with conn.transaction():  # see _unique_name
+        # Locked first: no note can be put in it between the check and the delete.
+        folder = await _live_folder(conn, owner_id, folder_id, repo.Lock.UPDATE)
+        if folder.revision != base_revision:
+            raise FolderConflictError(folder)
+        if not await repo.folder_is_empty(conn, owner_id, folder_id):
+            raise FolderNotEmptyError
+        await repo.delete_folder(conn, owner_id, folder_id, base_revision)
+        await _audit(conn, "notes.folder_deleted", owner_id, "note_folder", folder_id)
 
 
 async def tree(conn: Conn, owner_id: uuid.UUID) -> Tree:
@@ -307,6 +319,9 @@ async def _why_folder_unchanged(
 @asynccontextmanager
 async def _unique_name(conn: Conn) -> AsyncIterator[None]:
     # A savepoint: the failed statement must not abort the whole transaction.
+    # Only inside a transaction: on an idle connection conn.transaction()
+    # starts one of its own and commits it at the end of this block, before
+    # the audit event. So every function that changes something opens one.
     try:
         async with conn.transaction():
             yield

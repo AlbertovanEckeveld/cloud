@@ -5,7 +5,6 @@ The service checks the owner on every action.
 """
 
 import uuid
-from pathlib import Path
 
 from starlette.datastructures import FormData
 from starlette.exceptions import HTTPException
@@ -15,16 +14,16 @@ from starlette.routing import Route
 
 from cloud.core import ui, web
 from cloud.core.auth import CurrentUser, current_user
-from cloud.core.db import Pool
-from cloud.modules.notes import service
+from cloud.modules.notes import markdown, screen, service
 from cloud.modules.notes.errors import (
+    FolderNotFoundError,
     InvalidNoteError,
+    LimitReachedError,
+    NameTakenError,
     NoteConflictError,
     NoteNotFoundError,
 )
-from cloud.modules.notes.models import Note
-
-templates = ui.templates_for(Path(__file__).parent / "templates")
+from cloud.modules.notes.models import Note, Tree
 
 NAVIGATION = (ui.NavGroup(None, (ui.NavItem("/notes", "Notities", "notebook-pen"),)),)
 
@@ -32,131 +31,193 @@ PAGE_SIZE = service.DEFAULT_PAGE_SIZE
 MAX_PAGE = 1000
 # A part holds its text as UTF-8: at most four bytes a character.
 MAX_TEXT_PART = service.MAX_BODY_LENGTH * 4
-MAX_REVISION_DIGITS = 18  # below 2**63: a bigint in PostgreSQL
 COPY_SUFFIX = " (conflictkopie)"
 
 TITLE_TOO_LONG = f"Een titel is hooguit {service.MAX_TITLE_LENGTH} tekens."
 BODY_TOO_LONG = f"De tekst is langer dan {service.MAX_BODY_LENGTH} tekens."
-NOT_PLAIN_TEXT = (
-    "Een titel is één regel, en titel en tekst mogen geen stuurtekens bevatten."
+NOTE_INVALID = (
+    "Een titel is verplicht: één regel, zonder [ ] # ^ | \\ /. "
+    "De tekst mag geen stuurtekens bevatten."
+)
+TITLE_TAKEN = "Er staat al een notitie met deze titel in die map."
+FOLDER_GONE = "Die map bestaat niet (meer). Kies een andere."
+TOO_MANY = f"Je hebt het maximum van {service.MAX_NOTES} notities bereikt."
+
+type Refusal = (
+    InvalidNoteError | NameTakenError | FolderNotFoundError | LimitReachedError
 )
 
 
 async def list_page(request: Request) -> Response:
     user = current_user(request)
     if user is None:
-        return _to_login()
+        return screen.to_login()
     number = _page_number(request)
     query = _search_query(request)
     # One extra: tells whether there is a next page.
     limit, offset = PAGE_SIZE + 1, (number - 1) * PAGE_SIZE
-    async with _pool(request).connection() as conn:
+    async with screen.pool(request).connection() as conn:
         if query:
             notes = await service.search_notes(
                 conn, user.id, query, limit=limit, offset=offset
             )
         else:
             notes = await service.list_notes(conn, user.id, limit=limit, offset=offset)
+        tree = await service.tree(conn, user.id)
     context = {
         "notes": notes[:PAGE_SIZE],
         "page_number": number,
         "has_next": len(notes) > PAGE_SIZE,
-        "query": query,
-        "max_query": service.MAX_QUERY_LENGTH,
     }
-    return web.page(templates, request, "notes_list.html", context)
+    return screen.render(request, "notes_list.html", context, tree, query=query)
+
+
+async def view_page(request: Request) -> Response:
+    user = current_user(request)
+    if user is None:
+        return screen.to_login()
+    note_id: uuid.UUID = request.path_params["note_id"]
+    async with screen.pool(request).connection() as conn:
+        note = await _get(conn, user, note_id)
+        tree = await service.tree(conn, user.id)
+    folder = note.folder_id
+    context = {
+        "note": note,
+        "html": markdown.render(note.body),
+        "chain": screen.chains(tree).get(folder, ()) if folder else (),
+        "saved": request.query_params.get("saved") == "1",
+    }
+    return screen.render(
+        request, "note_view.html", context, tree, open_folder=folder, current=note.id
+    )
 
 
 async def new_page(request: Request) -> Response:
-    if current_user(request) is None:
-        return _to_login()
-    return _form(request, None, title="", body="")
+    user = current_user(request)
+    if user is None:
+        return screen.to_login()
+    folder_id = screen.folder_id(request.query_params.get("folder", ""))
+    async with screen.pool(request).connection() as conn:
+        tree = await service.tree(conn, user.id)
+    return _form(request, tree, None, title="", body="", folder_id=folder_id)
 
 
 async def create(request: Request) -> Response:
     user = current_user(request)
     if user is None:
-        return _to_login()
+        return screen.to_login()
     form = await _note_form(request)
-    title, body = _text(form, "title"), _text(form, "body")
-    if error := _length_error(title, body):
-        return _form(request, None, title=title, body=body, error=error, status=400)
-    try:
-        async with _pool(request).connection() as conn:
-            note = await service.create_note(conn, user.id, title=title, body=body)
-    except InvalidNoteError:
-        return _form(
-            request, None, title=title, body=body, error=NOT_PLAIN_TEXT, status=400
-        )
-    return RedirectResponse(f"/notes/{note.id}", status_code=303)
+    title, body = screen.text(form, "title"), screen.text(form, "body")
+    folder_id = screen.folder_id(screen.text(form, "folder_id"))
+    error = _length_error(title, body)
+    if error is None:
+        try:
+            async with screen.pool(request).connection() as conn:
+                note = await service.create_note(
+                    conn, user.id, title=title, body=body, folder_id=folder_id
+                )
+            return RedirectResponse(f"/notes/{note.id}", status_code=303)
+        except (
+            InvalidNoteError,
+            NameTakenError,
+            FolderNotFoundError,
+            LimitReachedError,
+        ) as refused:
+            error = _message(refused)
+    tree = await screen.tree_of(request, user)
+    return _form(
+        request,
+        tree,
+        None,
+        title=title,
+        body=body,
+        folder_id=folder_id,
+        error=error,
+        status=400,
+    )
 
 
 async def edit_page(request: Request) -> Response:
     user = current_user(request)
     if user is None:
-        return _to_login()
+        return screen.to_login()
     note_id: uuid.UUID = request.path_params["note_id"]
-    async with _pool(request).connection() as conn:
+    async with screen.pool(request).connection() as conn:
         note = await _get(conn, user, note_id)
+        tree = await service.tree(conn, user.id)
     return _form(
         request,
+        tree,
         note.id,
         title=note.title,
         body=note.body,
+        folder_id=note.folder_id,
         revision=note.revision,
-        saved=request.query_params.get("saved") == "1",
     )
 
 
 async def update(request: Request) -> Response:
     user = current_user(request)
     if user is None:
-        return _to_login()
+        return screen.to_login()
     note_id: uuid.UUID = request.path_params["note_id"]
     form = await _note_form(request)
-    title, body = _text(form, "title"), _text(form, "body")
-    revision = _revision(form)
-    if error := _length_error(title, body):
-        return _form(
-            request,
-            note_id,
-            title=title,
-            body=body,
-            revision=revision,
-            error=error,
-            status=400,
-        )
-    try:
-        async with _pool(request).connection() as conn:
-            await service.update_note(
-                conn, user.id, note_id, base_revision=revision, title=title, body=body
-            )
-    except InvalidNoteError:
-        return _form(
-            request,
-            note_id,
-            title=title,
-            body=body,
-            revision=revision,
-            error=NOT_PLAIN_TEXT,
-            status=400,
-        )
-    except NoteNotFoundError:
-        raise HTTPException(status_code=404) from None
-    except NoteConflictError as conflict:
-        return _conflict(request, conflict, title=title, body=body)
-    return RedirectResponse(f"/notes/{note_id}?saved=1", status_code=303)
+    title, body = screen.text(form, "title"), screen.text(form, "body")
+    revision = screen.revision(form)
+    # Without the field (an older form, a client) the note stays where it is.
+    moves = "folder_id" in form
+    folder_id = screen.folder_id(screen.text(form, "folder_id"))
+    error = _length_error(title, body)
+    if error is None:
+        try:
+            # One transaction: if the move fails, the edit is undone too.
+            async with screen.pool(request).connection() as conn, conn.transaction():
+                note = await service.update_note(
+                    conn,
+                    user.id,
+                    note_id,
+                    base_revision=revision,
+                    title=title,
+                    body=body,
+                )
+                if moves and note.folder_id != folder_id:
+                    await service.move_note(
+                        conn,
+                        user.id,
+                        note_id,
+                        base_revision=note.revision,
+                        folder_id=folder_id,
+                    )
+            return RedirectResponse(f"/notes/{note_id}?saved=1", status_code=303)
+        except NoteNotFoundError:
+            raise HTTPException(status_code=404) from None
+        except NoteConflictError as conflict:
+            return _conflict(request, conflict, title=title, body=body)
+        except (InvalidNoteError, NameTakenError, FolderNotFoundError) as refused:
+            error = _message(refused)
+    tree = await screen.tree_of(request, user)
+    return _form(
+        request,
+        tree,
+        note_id,
+        title=title,
+        body=body,
+        folder_id=folder_id,
+        revision=revision,
+        error=error,
+        status=400,
+    )
 
 
 async def delete(request: Request) -> Response:
     user = current_user(request)
     if user is None:
-        return _to_login()
+        return screen.to_login()
     note_id: uuid.UUID = request.path_params["note_id"]
     form = await web.checked_form(request, max_fields=3)
-    revision = _revision(form)
+    revision = screen.revision(form)
     try:
-        async with _pool(request).connection() as conn:
+        async with screen.pool(request).connection() as conn:
             await service.delete_note(conn, user.id, note_id, base_revision=revision)
     except NoteNotFoundError:
         raise HTTPException(status_code=404) from None
@@ -168,15 +229,6 @@ async def delete(request: Request) -> Response:
 # --- helpers -------------------------------------------------------------------
 
 
-def _to_login() -> Response:
-    return RedirectResponse("/login", status_code=303)
-
-
-def _pool(request: Request) -> Pool:
-    pool: Pool = request.state.db_pool
-    return pool
-
-
 async def _get(conn: service.Conn, user: CurrentUser, note_id: uuid.UUID) -> Note:
     try:
         return await service.get_note(conn, user.id, note_id)
@@ -185,15 +237,8 @@ async def _get(conn: service.Conn, user: CurrentUser, note_id: uuid.UUID) -> Not
 
 
 async def _note_form(request: Request) -> FormData:
-    # csrf_token, title, body and (when editing) revision.
-    return await web.checked_form(request, max_fields=4, max_part_size=MAX_TEXT_PART)
-
-
-def _text(form: FormData, name: str) -> str:
-    value = form.get(name, "")
-    if not isinstance(value, str):
-        raise HTTPException(status_code=400)
-    return value
+    # csrf_token, title, body, folder_id and (when editing) revision.
+    return await web.checked_form(request, max_fields=5, max_part_size=MAX_TEXT_PART)
 
 
 def _length_error(title: str, body: str) -> str | None:
@@ -205,11 +250,16 @@ def _length_error(title: str, body: str) -> str | None:
     return None
 
 
-def _revision(form: FormData) -> int:
-    value = _text(form, "revision")
-    if not value.isascii() or not value.isdigit() or len(value) > MAX_REVISION_DIGITS:
-        raise HTTPException(status_code=400)
-    return int(value)
+def _message(refused: Refusal) -> str:
+    match refused:
+        case NameTakenError():
+            return TITLE_TAKEN
+        case FolderNotFoundError():
+            return FOLDER_GONE
+        case LimitReachedError():
+            return TOO_MANY
+        case InvalidNoteError():
+            return NOTE_INVALID
 
 
 def _page_number(request: Request) -> int:
@@ -228,26 +278,36 @@ def _search_query(request: Request) -> str:
 
 def _form(
     request: Request,
+    tree: Tree,
     note_id: uuid.UUID | None,
     *,
     title: str,
     body: str,
+    folder_id: uuid.UUID | None,
     revision: int | None = None,
     error: str | None = None,
-    saved: bool = False,
     status: int = 200,
 ) -> Response:
     context = {
         "note_id": note_id,
         "title": title,
         "body": body,
+        "folder_id": folder_id,
+        "choices": screen.choices(screen.chains(tree)),
         "revision": revision,
         "error": error,
-        "saved": saved,
         "max_title": service.MAX_TITLE_LENGTH,
         "max_body": service.MAX_BODY_LENGTH,
     }
-    return web.page(templates, request, "note_form.html", context, status)
+    return screen.render(
+        request,
+        "note_form.html",
+        context,
+        tree,
+        open_folder=folder_id,
+        current=note_id,
+        status=status,
+    )
 
 
 def _conflict(
@@ -266,14 +326,15 @@ def _conflict(
         "body": body,
         "copy_title": copy_title,
     }
-    return web.page(templates, request, "note_conflict.html", context, 409)
+    return web.page(screen.templates, request, "note_conflict.html", context, 409)
 
 
 routes = [
     Route("/notes", list_page, methods=["GET"]),
     Route("/notes", create, methods=["POST"]),
     Route("/notes/new", new_page, methods=["GET"]),
-    Route("/notes/{note_id:uuid}", edit_page, methods=["GET"]),
+    Route("/notes/{note_id:uuid}", view_page, methods=["GET"]),
     Route("/notes/{note_id:uuid}", update, methods=["POST"]),
+    Route("/notes/{note_id:uuid}/edit", edit_page, methods=["GET"]),
     Route("/notes/{note_id:uuid}/delete", delete, methods=["POST"]),
 ]

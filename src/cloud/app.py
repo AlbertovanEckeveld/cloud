@@ -32,6 +32,7 @@ from cloud.modules.identity.accounts import service as accounts_service
 from cloud.modules.identity.mfa import service as mfa_service
 from cloud.modules.identity.oidc import routes as oidc_routes
 from cloud.modules.identity.oidc import signing_keys
+from cloud.modules.notes import folder_routes as notes_folder_routes
 from cloud.modules.notes import routes as notes_routes
 
 # Forms here are small; anything larger is refused (413) before it is parsed.
@@ -120,6 +121,7 @@ def create_app(config: Config) -> Starlette:
         *identity_routes.routes,
         *oidc_routes.routes,
         *notes_routes.routes,
+        *notes_folder_routes.routes,
     ]
     return Starlette(
         debug=config.debug,
