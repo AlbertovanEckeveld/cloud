@@ -5,7 +5,7 @@
 {% from "_icon.html" import icon %}
 {% from "_path.html" import path, folder_select %}
 {% block title %}{{ note.title }}{% endblock %}
-{% block head %}
+{% block notes_head %}
   {% if not reading %}<script type="module" src="/static/notes/editor.js"></script>{% endif %}
 {% endblock %}
 {% block pane %}

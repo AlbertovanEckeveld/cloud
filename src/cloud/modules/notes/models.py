@@ -24,6 +24,7 @@ class NoteSummary:
     id: uuid.UUID
     folder_id: uuid.UUID | None
     title: str
+    revision: int  # for a change from the tree: rename, move, delete
     updated_at: datetime
 
 

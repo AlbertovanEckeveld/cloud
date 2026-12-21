@@ -54,7 +54,9 @@ def _note(row: TupleRow) -> Note:
 
 
 def _summary(row: TupleRow) -> NoteSummary:
-    return NoteSummary(id=row[0], folder_id=row[1], title=row[2], updated_at=row[3])
+    return NoteSummary(
+        id=row[0], folder_id=row[1], title=row[2], revision=row[3], updated_at=row[4]
+    )
 
 
 def _folder(row: TupleRow) -> Folder:
@@ -121,7 +123,7 @@ async def list_notes(
 ) -> list[NoteSummary]:
     # By revision: it rises with every change, also within one transaction.
     cursor = await conn.execute(
-        "SELECT id, folder_id, title, updated_at FROM notes"
+        "SELECT id, folder_id, title, revision, updated_at FROM notes"
         " WHERE owner_id = %s AND deleted_at IS NULL"
         " ORDER BY revision DESC LIMIT %s OFFSET %s",
         [owner_id, limit, offset],
@@ -132,7 +134,7 @@ async def list_notes(
 async def all_notes(conn: Conn, owner_id: uuid.UUID) -> list[NoteSummary]:
     """Every live note, by title: for the tree."""
     cursor = await conn.execute(
-        "SELECT id, folder_id, title, updated_at FROM notes"
+        "SELECT id, folder_id, title, revision, updated_at FROM notes"
         " WHERE owner_id = %s AND deleted_at IS NULL ORDER BY lower(title), id",
         [owner_id],
     )
@@ -145,7 +147,7 @@ async def search_notes(
     # websearch_to_tsquery accepts anything a person types ("a b" -c) and
     # never fails on syntax; the query is a parameter like any other.
     cursor = await conn.execute(
-        "SELECT id, folder_id, title, updated_at"
+        "SELECT id, folder_id, title, revision, updated_at"
         " FROM notes, websearch_to_tsquery('dutch', %s) AS query"
         " WHERE owner_id = %s AND deleted_at IS NULL AND search @@ query"
         " ORDER BY ts_rank(search, query) DESC, revision DESC"
@@ -170,6 +172,19 @@ async def update_note(
         " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL AND revision = %s"
         " RETURNING id, folder_id, title, body, revision, updated_at",
         [title, body, note_id, owner_id, base_revision],
+    )
+    row = await cursor.fetchone()
+    return None if row is None else _note(row)
+
+
+async def rename_note(
+    conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID, base_revision: int, title: str
+) -> Note | None:
+    cursor = await conn.execute(
+        "UPDATE notes SET title = %s"
+        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL AND revision = %s"
+        " RETURNING id, folder_id, title, body, revision, updated_at",
+        [title, note_id, owner_id, base_revision],
     )
     row = await cursor.fetchone()
     return None if row is None else _note(row)

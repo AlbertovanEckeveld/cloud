@@ -5,12 +5,13 @@ The service checks the owner on every action.
 """
 
 import uuid
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from starlette.datastructures import FormData
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import JSONResponse, RedirectResponse, Response
+from starlette.responses import RedirectResponse, Response
 from starlette.routing import BaseRoute, Mount, Route
 from starlette.staticfiles import StaticFiles
 
@@ -46,6 +47,7 @@ NOTE_INVALID = (
 TITLE_TAKEN = "Er staat al een notitie met deze titel in die map."
 FOLDER_GONE = "Die map bestaat niet (meer). Kies een andere."
 TOO_MANY = f"Je hebt het maximum van {service.MAX_NOTES} notities bereikt."
+CHANGED = "Deze notitie is intussen gewijzigd, bijvoorbeeld in een ander tabblad."
 CONFLICT = (
     "Deze notitie is gewijzigd sinds je hem opende, bijvoorbeeld in een ander"
     " tabblad. Jouw versie is niet opgeslagen."
@@ -116,6 +118,8 @@ async def new_untitled(request: Request) -> Response:
             )
     except FolderNotFoundError, NameTakenError, LimitReachedError:
         raise HTTPException(status_code=400) from None
+    if screen.wants_json(request):
+        return screen.json({"url": f"/notes/{note.id}"}, 201)
     return RedirectResponse(f"/notes/{note.id}", status_code=303)
 
 
@@ -133,8 +137,8 @@ async def create(request: Request) -> Response:
                 note = await service.create_note(
                     conn, user.id, title=title, body=body, folder_id=folder_id
                 )
-            if _wants_json(request):
-                return _json({"url": f"/notes/{note.id}"}, 201)
+            if screen.wants_json(request):
+                return screen.json({"url": f"/notes/{note.id}"}, 201)
             return RedirectResponse(f"/notes/{note.id}", status_code=303)
         except (
             InvalidNoteError,
@@ -143,8 +147,8 @@ async def create(request: Request) -> Response:
             LimitReachedError,
         ) as refused:
             error = _message(refused)
-    if _wants_json(request):
-        return _json({"error": error}, 400)
+    if screen.wants_json(request):
+        return screen.json({"error": error}, 400)
     tree = await screen.tree_of(request, user)
     return _form(
         request,
@@ -189,19 +193,21 @@ async def update(request: Request) -> Response:
                         base_revision=note.revision,
                         folder_id=folder_id,
                     )
-            if _wants_json(request):
-                return _json({"revision": note.revision, "title": note.title})
+            if screen.wants_json(request):
+                return screen.json({"revision": note.revision, "title": note.title})
             return RedirectResponse(f"/notes/{note_id}?saved=1", status_code=303)
         except NoteNotFoundError:
             raise HTTPException(status_code=404) from None
         except NoteConflictError as conflict:
-            if _wants_json(request):
-                return _json({"error": CONFLICT, "copy_title": _copy_title(title)}, 409)
+            if screen.wants_json(request):
+                return screen.json(
+                    {"error": CONFLICT, "copy_title": _copy_title(title)}, 409
+                )
             return _conflict(request, conflict, title=title, body=body)
         except (InvalidNoteError, NameTakenError, FolderNotFoundError) as refused:
             error = _message(refused)
-    if _wants_json(request):
-        return _json({"error": error}, 400)
+    if screen.wants_json(request):
+        return screen.json({"error": error}, 400)
     async with screen.pool(request).connection() as conn:
         current = await _get(conn, user, note_id)
         tree = await service.tree(conn, user.id)
@@ -232,11 +238,68 @@ async def delete(request: Request) -> Response:
     except NoteNotFoundError:
         raise HTTPException(status_code=404) from None
     except NoteConflictError as conflict:
+        if screen.wants_json(request):
+            return screen.json({"error": CHANGED}, 409)
         return _conflict(request, conflict, title=None, body=None)
+    if screen.wants_json(request):
+        return screen.json({})
     return RedirectResponse("/notes", status_code=303)
 
 
+async def rename(request: Request) -> Response:
+    """Only the title, in place in the tree; the text stays as it is."""
+
+    async def change(conn: service.Conn, owner: uuid.UUID, form: FormData) -> Note:
+        return await service.rename_note(
+            conn,
+            owner,
+            request.path_params["note_id"],
+            base_revision=screen.revision(form),
+            title=screen.text(form, "title"),
+        )
+
+    return await _tree_change(request, change)
+
+
+async def move(request: Request) -> Response:
+    """Into another folder: dragged in the tree, or from its menu."""
+
+    async def change(conn: service.Conn, owner: uuid.UUID, form: FormData) -> Note:
+        return await service.move_note(
+            conn,
+            owner,
+            request.path_params["note_id"],
+            base_revision=screen.revision(form),
+            folder_id=screen.folder_id(screen.text(form, "folder_id")),
+        )
+
+    return await _tree_change(request, change)
+
+
 # --- helpers -------------------------------------------------------------------
+
+
+async def _tree_change(
+    request: Request,
+    change: Callable[[service.Conn, uuid.UUID, FormData], Awaitable[Note]],
+) -> Response:
+    """A change from the tree: the answer, in JSON, is the note as it is now."""
+    user = current_user(request)
+    if user is None:
+        return screen.to_login()
+    form = await web.checked_form(request, max_fields=3)
+    try:
+        async with screen.pool(request).connection() as conn:
+            note = await change(conn, user.id, form)
+    except NoteNotFoundError:
+        raise HTTPException(status_code=404) from None
+    except NoteConflictError:
+        return screen.json({"error": CHANGED}, 409)
+    except (InvalidNoteError, NameTakenError, FolderNotFoundError) as refused:
+        return screen.json({"error": _message(refused)}, 400)
+    return screen.json(
+        {"revision": note.revision, "title": note.title, "url": f"/notes/{note.id}"}
+    )
 
 
 async def _get(conn: service.Conn, user: CurrentUser, note_id: uuid.UUID) -> Note:
@@ -357,15 +420,6 @@ def _note(
     )
 
 
-def _wants_json(request: Request) -> bool:
-    # The editor's own saves; a form without a script gets pages as before.
-    return "application/json" in request.headers.get("accept", "")
-
-
-def _json(content: dict[str, object], status: int = 200) -> Response:
-    return JSONResponse(content, status, headers={"Cache-Control": "no-store"})
-
-
 def _copy_title(title: str) -> str:
     keep = service.MAX_TITLE_LENGTH - len(COPY_SUFFIX)
     return title.strip()[:keep] + COPY_SUFFIX
@@ -396,6 +450,8 @@ routes: list[BaseRoute] = [
     Route("/notes/{note_id:uuid}", note_page, methods=["GET"]),
     Route("/notes/{note_id:uuid}", update, methods=["POST"]),
     Route("/notes/{note_id:uuid}/delete", delete, methods=["POST"]),
+    Route("/notes/{note_id:uuid}/rename", rename, methods=["POST"]),
+    Route("/notes/{note_id:uuid}/move", move, methods=["POST"]),
     # The editor and the CodeMirror it uses; StaticFiles refuses paths
     # outside the folder.
     Mount("/static/notes", app=StaticFiles(directory=STATIC_DIR)),

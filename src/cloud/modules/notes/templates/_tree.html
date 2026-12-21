@@ -1,6 +1,9 @@
 {#- The tree of one's own folders and notes. Names are text: Jinja escapes
     them. Native <details>: folders open and close without a script; the
-    ones above the current page are open. -#}
+    ones above the current page are open.
+
+    The data attributes are for static/notes/tree.js: the context menu,
+    renaming in place and dragging. -#}
 {%- from "_icon.html" import icon -%}
 
 {%- macro branch(folders, notes, opened, current) -%}
@@ -8,15 +11,18 @@
   {%- for node in folders %}
   <li>
     <details{% if node.folder.id in opened %} open{% endif %}>
-      <summary><a href="/notes/folders/{{ node.folder.id }}"{% if node.folder.id == current %} aria-current="page"{% endif %}>
-        {{- icon("folder") }}<span>{{ node.folder.name }}</span></a></summary>
+      <summary class="tree-item" data-kind="folder" data-id="{{ node.folder.id }}"
+               data-revision="{{ node.folder.revision }}" data-name="{{ node.folder.name }}"
+               {%- if node.folder.id == current %} aria-current="page"{% endif %}>
+        {{- icon("folder") }}<span class="tree-name">{{ node.folder.name }}</span></summary>
       {%- if node.folders or node.notes %}{{ branch(node.folders, node.notes, opened, current) }}{% endif %}
     </details>
   </li>
   {%- endfor %}
   {%- for note in notes %}
-  <li><a href="/notes/{{ note.id }}"{% if note.id == current %} aria-current="page"{% endif %}>
-    {{- icon("file-text") }}<span>{{ note.title }}</span></a></li>
+  <li><a class="tree-item" href="/notes/{{ note.id }}"{% if note.id == current %} aria-current="page"{% endif %}
+         data-kind="note" data-id="{{ note.id }}" data-revision="{{ note.revision }}" data-name="{{ note.title }}">
+    {{- icon("file-text") }}<span class="tree-name">{{ note.title }}</span></a></li>
   {%- endfor %}
 </ul>
 {%- endmacro -%}
