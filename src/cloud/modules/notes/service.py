@@ -16,7 +16,7 @@ from psycopg.errors import UniqueViolation
 from psycopg.rows import TupleRow
 
 from cloud.core.audit import AuditEvent, Outcome, record
-from cloud.modules.notes import markdown, repo
+from cloud.modules.notes import links, markdown, repo
 from cloud.modules.notes.errors import (
     FolderConflictError,
     FolderNotEmptyError,
@@ -28,7 +28,7 @@ from cloud.modules.notes.errors import (
     NoteConflictError,
     NoteNotFoundError,
 )
-from cloud.modules.notes.links import Resolver
+from cloud.modules.notes.links import Resolution, Resolver
 from cloud.modules.notes.models import Folder, FolderNode, Note, NoteSummary, Tree
 
 type Conn = AsyncConnection[TupleRow]
@@ -229,6 +229,17 @@ async def backlinks(
         if source.id != note.id and named == note.id:
             found.setdefault(source.id, source)
     return list(found.values())
+
+
+async def resolve_link(
+    conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID, written: str
+) -> Resolution:
+    """Where a [[link]] in one's own note goes; `written` as between the [[ ]]."""
+    key = links.normalize(written.partition("|")[0])
+    if key is None:
+        raise InvalidNoteError("not a link")
+    note = await get_note(conn, owner_id, note_id)
+    return Resolver(await tree(conn, owner_id)).resolve(key, note.folder_id)
 
 
 # --- folders ---------------------------------------------------------------------

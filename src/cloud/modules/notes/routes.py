@@ -48,6 +48,7 @@ TITLE_TAKEN = "Er staat al een notitie met deze titel in die map."
 FOLDER_GONE = "Die map bestaat niet (meer). Kies een andere."
 TOO_MANY = f"Je hebt het maximum van {service.MAX_NOTES} notities bereikt."
 CHANGED = "Deze notitie is intussen gewijzigd, bijvoorbeeld in een ander tabblad."
+NO_LINK = "Dit is geen link naar een notitie."
 CONFLICT = (
     "Deze notitie is gewijzigd sinds je hem opende, bijvoorbeeld in een ander"
     " tabblad. Jouw versie is niet opgeslagen."
@@ -298,6 +299,39 @@ async def move(request: Request) -> Response:
     return await _tree_change(request, change)
 
 
+async def follow_link(request: Request) -> Response:
+    """Where a [[link]] in the editor goes (?to=what is between the [[ ]]).
+
+    Only an answer: a missing note is made by POST /notes/new, never by a GET.
+    """
+    user = current_user(request)
+    if user is None:
+        return screen.to_login()
+    written = request.query_params.get("to", "")
+    if len(written) > links.MAX_WRITTEN_LENGTH:
+        return screen.json({"error": NO_LINK}, 400)
+    try:
+        async with screen.pool(request).connection() as conn:
+            found = await service.resolve_link(
+                conn, user.id, request.path_params["note_id"], written
+            )
+    except NoteNotFoundError:
+        raise HTTPException(status_code=404) from None
+    except InvalidNoteError:
+        return screen.json({"error": NO_LINK}, 400)
+    match found.kind:
+        case links.Kind.FOUND:
+            return screen.json({"url": f"/notes/{found.note_id}"})
+        case links.Kind.MISSING:
+            folder = "" if found.folder_id is None else str(found.folder_id)
+            title = links.title_of(written.partition("|")[0])
+            return screen.json({"title": title, "folder_id": folder})
+        case links.Kind.UNREACHABLE:
+            return screen.json({"error": markdown.UNREACHABLE}, 400)
+        case links.Kind.AMBIGUOUS:
+            return screen.json({"error": markdown.AMBIGUOUS}, 400)
+
+
 # --- helpers -------------------------------------------------------------------
 
 
@@ -492,6 +526,7 @@ routes: list[BaseRoute] = [
     Route("/notes/{note_id:uuid}/delete", delete, methods=["POST"]),
     Route("/notes/{note_id:uuid}/rename", rename, methods=["POST"]),
     Route("/notes/{note_id:uuid}/move", move, methods=["POST"]),
+    Route("/notes/{note_id:uuid}/link", follow_link, methods=["GET"]),
     # The editor and the CodeMirror it uses; StaticFiles refuses paths
     # outside the folder.
     Mount("/static/notes", app=StaticFiles(directory=STATIC_DIR)),

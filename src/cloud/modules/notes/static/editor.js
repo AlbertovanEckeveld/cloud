@@ -24,6 +24,7 @@ import {
 } from "./vendor/codemirror-language.js";
 import { tags } from "./vendor/lezer-highlight.js";
 import { GFM, parser } from "./vendor/lezer-markdown.js";
+import { linkFeatures } from "./editor-links.js";
 
 const SAVE_AFTER_MS = 1000; // after the last key: not a request per key
 const RETRY_AFTER_MS = 5000; // when the server could not be reached
@@ -71,6 +72,7 @@ function start(form) {
           ...historyKeymap,
         ]),
         markdown,
+        linkFeatures(form.action.split("/").pop(), followLink),
         syntaxHighlighting(markdownStyle()),
         theme(),
         EditorView.lineWrapping,
@@ -274,6 +276,41 @@ function start(form) {
     return `${form.action}?view=read`;
   }
 
+  // A [[link]]: the server says where it goes; a missing note is made first.
+  async function followLink(written) {
+    if (!(await saveNow())) {
+      return;
+    }
+    const url = `${form.action}/link?to=${encodeURIComponent(written)}`;
+    const answer = await ask(url, { headers: { Accept: "application/json" } });
+    if (answer.title !== undefined) {
+      const made = new FormData();
+      made.set("csrf_token", form.elements.csrf_token.value);
+      made.set("title", answer.title);
+      made.set("folder_id", answer.folder_id);
+      Object.assign(answer, await ask("/notes/new", {
+        method: "POST",
+        body: made,
+        headers: { Accept: "application/json" },
+      }));
+    }
+    if (typeof answer.url === "string" && answer.url.startsWith("/notes/")) {
+      location.assign(answer.url);
+    } else {
+      show(answer.error || "Die link kon ik niet volgen.", "error");
+    }
+  }
+
+  async function ask(url, options) {
+    const response = await fetch(url, { ...options, credentials: "same-origin" })
+      .catch(() => null);
+    if (!response) {
+      return { error: "Geen verbinding. Probeer het opnieuw." };
+    }
+    const answer = await response.json().catch(() => ({}));
+    return response.ok ? answer : { error: answer.error };
+  }
+
   async function leaveTo(url) {
     if (await saveNow()) {
       location.assign(url);
@@ -331,6 +368,40 @@ function theme() {
       maxWidth: "75ch",
     },
     ".cm-cursor": { borderLeftColor: "var(--foreground)" },
+    // [[Links]]: Ctrl+click (Cmd+click) or Alt+Enter follows one.
+    ".cm-wikilink": {
+      color: "var(--primary)",
+      textDecoration: "underline",
+      textUnderlineOffset: "2px",
+    },
+    // The list after [[, in the theme's colours.
+    ".cm-tooltip": {
+      color: "var(--foreground)",
+      backgroundColor: "var(--surface-elevated)",
+      border: "1px solid var(--border)",
+      borderRadius: "var(--radius-md)",
+      boxShadow: "var(--shadow-md)",
+    },
+    ".cm-tooltip.cm-tooltip-autocomplete > ul": {
+      fontFamily: "var(--font-sans)",
+      maxHeight: "16em",
+    },
+    ".cm-tooltip.cm-tooltip-autocomplete > ul > li": {
+      padding: "var(--space-xs) var(--space-sm)",
+    },
+    ".cm-tooltip-autocomplete ul li[aria-selected]": {
+      color: "var(--foreground)",
+      backgroundColor: "var(--primary-subtle)",
+    },
+    ".cm-completionMatchedText": {
+      textDecoration: "none",
+      fontWeight: "var(--weight-semibold)",
+    },
+    ".cm-completionDetail": {
+      marginLeft: "var(--space-sm)",
+      color: "var(--muted)",
+      fontStyle: "normal",
+    },
   });
 }
 

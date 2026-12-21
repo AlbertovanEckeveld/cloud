@@ -119,6 +119,15 @@ wordt nooit stil overschreven.
     Daarvoor neemt `POST /notes/new` een optionele titel aan.
   - Hernoemen of verplaatsen past links in andere notities nog niet aan
     (N3c).
+- **Links in de editor** (N3b, `static/notes/editor-links.js`):
+  - na `[[` een lijst van je notities. De titel alleen als de server de
+    notitie daarmee vindt, anders het pad; de lijst komt uit de boom op de
+    pagina;
+  - een link ziet eruit als een link; Ctrl+klik (Cmd+klik) of Alt+Enter
+    volgt hem. De editor slaat eerst op.
+  - Waar een link heen gaat, zegt de server (`GET /notes/<id>/link?to=`),
+    zodat de regel maar op één plek staat. Een ontbrekende notitie maakt
+    de editor daarna met `POST /notes/new`: een GET maakt nooit iets.
 - **Elke schrijvende functie in de service opent zelf een transactie.** Een
   `conn.transaction()` is alleen een savepoint als er al een transactie
   loopt. Op een verbinding zonder transactie start hij er zelf een en
