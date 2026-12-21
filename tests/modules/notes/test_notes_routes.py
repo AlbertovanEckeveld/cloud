@@ -38,7 +38,7 @@ def other(app_state: tuple[Starlette, Mapping[str, object]]) -> Client:
 
 
 async def create(client: Client, title: str, body: str) -> uuid.UUID:
-    token = await csrf_from(await client.get("/notes/new"))
+    token = await csrf_from(await client.get("/notes"))
     response = await client.post_multipart(
         "/notes", {"csrf_token": token, "title": title, "body": body}
     )
@@ -57,7 +57,7 @@ def revision_on(page: Response) -> str:
 async def edit(
     client: Client, note_id: uuid.UUID, revision: str, title: str, body: str
 ) -> Response:
-    token = await csrf_from(await client.get(f"/notes/{note_id}/edit"))
+    token = await csrf_from(await client.get(f"/notes/{note_id}"))
     return await client.post_multipart(
         f"/notes/{note_id}",
         {"csrf_token": token, "revision": revision, "title": title, "body": body},
@@ -72,7 +72,7 @@ async def test_a_note_is_created_and_shown(client: Client, username: str) -> Non
 
     note_id = await create(client, "Boodschappen", "melk\nbrood")
 
-    page = await client.get(f"/notes/{note_id}/edit")
+    page = await client.get(f"/notes/{note_id}")
     assert page.status == 200
     assert b'value="Boodschappen"' in page.body
     assert b">melk\nbrood</textarea>" in page.body
@@ -85,8 +85,9 @@ async def test_a_note_is_created_and_shown(client: Client, username: str) -> Non
 async def test_the_form_is_multipart(client: Client, username: str) -> None:
     # Text is then sent as is, not as %C3%A9: a full note fits the 64 KB limit.
     await client.login(username)
+    note_id = await create(client, "a", "")
 
-    page = await client.get("/notes/new")
+    page = await client.get(f"/notes/{note_id}")
 
     assert b'enctype="multipart/form-data"' in page.body
 
@@ -94,21 +95,21 @@ async def test_the_form_is_multipart(client: Client, username: str) -> None:
 async def test_an_edit_is_saved(client: Client, username: str) -> None:
     await client.login(username)
     note_id = await create(client, "a", "1")
-    revision = revision_on(await client.get(f"/notes/{note_id}/edit"))
+    revision = revision_on(await client.get(f"/notes/{note_id}"))
 
     response = await edit(client, note_id, revision, "b", "2")
 
     assert response.status == 303
     assert response.headers["location"] == f"/notes/{note_id}?saved=1"
     page = await client.get(f"/notes/{note_id}?saved=1")
-    assert b"<h1>b</h1>" in page.body
+    assert b'value="b"' in page.body
     assert b"Opgeslagen" in page.body
 
 
 async def test_a_note_is_deleted(client: Client, username: str) -> None:
     await client.login(username)
     note_id = await create(client, "weg", "")
-    page = await client.get(f"/notes/{note_id}/edit")
+    page = await client.get(f"/notes/{note_id}")
 
     response = await client.post(
         f"/notes/{note_id}/delete",
@@ -158,7 +159,7 @@ async def test_an_edit_on_an_old_revision_shows_both(
 ) -> None:
     await client.login(username)
     note_id = await create(client, "lijst", "begin")
-    old = revision_on(await client.get(f"/notes/{note_id}/edit"))
+    old = revision_on(await client.get(f"/notes/{note_id}"))
     assert (await edit(client, note_id, old, "lijst", "tab 1")).status == 303
 
     response = await edit(client, note_id, old, "lijst", "tab 2")
@@ -167,7 +168,7 @@ async def test_an_edit_on_an_old_revision_shows_both(
     assert b"tab 1" in response.body  # the saved version
     assert b"tab 2" in response.body  # the user's version, not lost
     assert b"lijst (conflictkopie)" in response.body
-    page = await client.get(f"/notes/{note_id}/edit")
+    page = await client.get(f"/notes/{note_id}")
     assert b">tab 1</textarea>" in page.body
 
 
@@ -176,7 +177,7 @@ async def test_a_delete_on_an_old_revision_is_refused(
 ) -> None:
     await client.login(username)
     note_id = await create(client, "a", "1")
-    page = await client.get(f"/notes/{note_id}/edit")
+    page = await client.get(f"/notes/{note_id}")
     old = revision_on(page)
     assert (await edit(client, note_id, old, "a", "2")).status == 303
 
@@ -197,7 +198,7 @@ async def test_someone_elses_note_does_not_exist(
 ) -> None:
     await client.login(username)
     note_id = await create(client, "privé", "geheim")
-    revision = revision_on(await client.get(f"/notes/{note_id}/edit"))
+    revision = revision_on(await client.get(f"/notes/{note_id}"))
     await other.login(other_username)
     token = await csrf_from(await other.get("/notes"))
 
@@ -212,13 +213,13 @@ async def test_someone_elses_note_does_not_exist(
 
     assert (update.status, delete.status) == (404, 404)
     assert "privé".encode() not in (await other.get("/notes")).body
-    assert b">geheim</textarea>" in (await client.get(f"/notes/{note_id}/edit")).body
+    assert b">geheim</textarea>" in (await client.get(f"/notes/{note_id}")).body
 
 
 # --- not logged in, forged, invalid -----------------------------------------------
 
 
-@pytest.mark.parametrize("path", ["/notes", "/notes/new", f"/notes/{uuid.uuid7()}"])
+@pytest.mark.parametrize("path", ["/notes", f"/notes/{uuid.uuid7()}"])
 async def test_without_login_to_the_login_page(client: Client, path: str) -> None:
     response = await client.get(path)
 
@@ -259,7 +260,7 @@ async def test_html_is_shown_as_text(client: Client, username: str) -> None:
 
 async def test_too_long_text_is_refused_and_kept(client: Client, username: str) -> None:
     await client.login(username)
-    token = await csrf_from(await client.get("/notes/new"))
+    token = await csrf_from(await client.get("/notes"))
     text = "x" * (service.MAX_BODY_LENGTH + 1)
 
     response = await client.post_multipart(
@@ -286,7 +287,7 @@ async def test_the_longest_note_fits_with_multibyte_characters(
 
 async def test_a_title_with_a_newline_is_refused(client: Client, username: str) -> None:
     await client.login(username)
-    token = await csrf_from(await client.get("/notes/new"))
+    token = await csrf_from(await client.get("/notes"))
 
     response = await client.post_multipart(
         "/notes", {"csrf_token": token, "title": "twee\nregels", "body": ""}
@@ -328,7 +329,7 @@ async def test_a_path_that_is_no_uuid_is_not_found(
 
 async def test_extra_fields_are_refused(client: Client, username: str) -> None:
     await client.login(username)
-    token = await csrf_from(await client.get("/notes/new"))
+    token = await csrf_from(await client.get("/notes"))
     fields = [("csrf_token", token), ("title", "a"), ("body", "")]
     fields += [(f"f{i}", "x") for i in range(10)]
 

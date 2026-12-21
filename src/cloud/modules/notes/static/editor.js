@@ -1,0 +1,362 @@
+// The notes editor (ADR-0006, N2a): CodeMirror in place of the text area,
+// saving by itself a moment after typing stops. A separate file, never
+// inline: the CSP only allows scripts from this site.
+//
+// CodeMirror sits in a shadow root: there it puts its styles in a
+// constructed stylesheet, which the CSP allows; in the page itself it would
+// add a <style> element, which the CSP blocks. The design tokens (CSS
+// variables) still reach it, so it follows the theme.
+//
+// Without this script the page is a plain form that still works.
+
+import { EditorState } from "./vendor/codemirror-state.js";
+import { EditorView, keymap } from "./vendor/codemirror-view.js";
+import {
+  defaultKeymap,
+  history,
+  historyKeymap,
+} from "./vendor/codemirror-commands.js";
+import {
+  HighlightStyle,
+  Language,
+  defineLanguageFacet,
+  syntaxHighlighting,
+} from "./vendor/codemirror-language.js";
+import { tags } from "./vendor/lezer-highlight.js";
+import { GFM, parser } from "./vendor/lezer-markdown.js";
+
+const SAVE_AFTER_MS = 1000; // after the last key: not a request per key
+const RETRY_AFTER_MS = 5000; // when the server could not be reached
+
+const form = document.getElementById("note-form");
+if (form) {
+  start(form);
+}
+
+function start(form) {
+  const textarea = document.getElementById("body");
+  const title = document.getElementById("title");
+  const status = document.getElementById("save-status");
+  const host = document.getElementById("editor");
+
+  let dirty = false; // changed since the last save began
+  let saving = null; // the save under way, a Promise
+  let timer = null;
+  let stopped = false; // after a conflict: never save over it
+
+  const show = (text, kind = "") => {
+    status.textContent = text; // textContent: never parsed as HTML
+    status.dataset.kind = kind;
+  };
+
+  // --- the editor ---------------------------------------------------------
+
+  const markdown = new Language(
+    defineLanguageFacet(),
+    parser.configure(GFM),
+    [],
+    "markdown",
+  );
+  const view = new EditorView({
+    root: host.attachShadow({ mode: "open" }),
+    parent: host.shadowRoot,
+    state: EditorState.create({
+      doc: textarea.value,
+      extensions: [
+        history(),
+        keymap.of([
+          { key: "Mod-s", run: () => (saveNow(), true) },
+          { key: "Mod-e", run: () => (leaveTo(readingUrl()), true) },
+          ...defaultKeymap,
+          ...historyKeymap,
+        ]),
+        markdown,
+        syntaxHighlighting(markdownStyle()),
+        theme(),
+        EditorView.lineWrapping,
+        EditorView.contentAttributes.of({
+          "aria-label": "Tekst, in Markdown",
+          spellcheck: "true",
+          lang: "nl",
+        }),
+        EditorView.updateListener.of((update) => {
+          if (update.docChanged) {
+            // The form stays the one source: a save sends the form.
+            textarea.value = update.state.doc.toString();
+            changed();
+          }
+        }),
+      ],
+    }),
+  });
+  textarea.hidden = true;
+  host.hidden = false;
+  document.getElementById("save-button").hidden = true;
+
+  // The title, and the folder (in the menu, joined by form="note-form").
+  title.addEventListener("input", changed);
+  document.addEventListener("change", (event) => {
+    if (event.target.form === form && event.target !== title) {
+      changed();
+    }
+  });
+  // Enter in the title goes to the text, instead of sending the form.
+  title.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      view.focus();
+    }
+  });
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveNow();
+  });
+
+  // --- saving -------------------------------------------------------------
+
+  function changed() {
+    if (stopped) {
+      return;
+    }
+    dirty = true;
+    show("Niet opgeslagen");
+    clearTimeout(timer);
+    timer = setTimeout(saveNow, SAVE_AFTER_MS);
+  }
+
+  function saveNow() {
+    clearTimeout(timer);
+    if (stopped || !dirty) {
+      return saving || Promise.resolve(true);
+    }
+    if (saving) {
+      // One save at a time: the next one names the revision this one gets.
+      return saving.then(() => saveNow());
+    }
+    saving = send().finally(() => {
+      saving = null;
+    });
+    return saving;
+  }
+
+  async function send() {
+    dirty = false; // typing from now on makes it dirty again
+    show("Opslaan…");
+    let response;
+    try {
+      response = await fetch(form.action, {
+        method: "POST",
+        body: new FormData(form),
+        headers: { Accept: "application/json" },
+        credentials: "same-origin",
+      });
+    } catch {
+      dirty = true;
+      show("Geen verbinding; ik probeer het zo opnieuw.", "error");
+      timer = setTimeout(saveNow, RETRY_AFTER_MS);
+      return false;
+    }
+    const answer = await response.json().catch(() => ({}));
+    if (response.ok) {
+      for (const field of document.querySelectorAll('input[name="revision"]')) {
+        field.value = String(answer.revision);
+      }
+      renameInTree(answer.title, answer.revision);
+      if (dirty) {
+        timer = setTimeout(saveNow, SAVE_AFTER_MS);
+        show("Niet opgeslagen");
+      } else {
+        show("Opgeslagen");
+      }
+      return true;
+    }
+    dirty = true;
+    if (response.status === 409) {
+      stopped = true;
+      conflict(answer.error, answer.copy_title);
+    } else if (response.status === 400) {
+      show(answer.error || "Niet opgeslagen.", "error");
+    } else if (response.status === 404) {
+      stopped = true;
+      show("Deze notitie bestaat niet meer.", "error");
+    } else if (response.status === 403) {
+      show("Niet opgeslagen: laad de pagina opnieuw (je sessie is verlopen).", "error");
+    } else {
+      show("Niet opgeslagen: er ging iets mis op de server.", "error");
+    }
+    return false;
+  }
+
+  function renameInTree(name, revision) {
+    if (typeof name !== "string") {
+      return;
+    }
+    // The tree, the top bar and the tab show the saved title, as a reload
+    // would; the tree's next change starts from this revision.
+    const item = document.querySelector('.tree a[aria-current="page"]');
+    if (item) {
+      item.querySelector(".tree-name").textContent = name;
+      item.dataset.name = name;
+      item.dataset.revision = String(revision);
+    }
+    const top = document.querySelector(".topbar-title");
+    if (top) {
+      top.textContent = name;
+    }
+    document.title = name;
+  }
+
+  // --- a conflict: the user chooses, nothing is thrown away ----------------
+
+  function conflict(message, copyTitle) {
+    show("Niet opgeslagen", "error");
+    const box = document.createElement("div");
+    box.className = "alert alert-warning";
+    box.setAttribute("role", "alert");
+    const text = document.createElement("div");
+    const why = document.createElement("p");
+    why.textContent = message || "Deze notitie is intussen gewijzigd.";
+    const actions = document.createElement("p");
+    actions.className = "actions";
+    const keep = button(`Mijn versie bewaren als "${copyTitle}"`, "");
+    const load = button("Opgeslagen versie laden", "button-secondary");
+    actions.append(keep, load);
+    text.append(why, actions);
+    box.append(text);
+    form.before(box);
+
+    keep.addEventListener("click", async () => {
+      keep.disabled = true;
+      const copy = new FormData();
+      copy.set("csrf_token", form.elements.csrf_token.value);
+      copy.set("title", copyTitle);
+      copy.set("body", textarea.value);
+      copy.set("folder_id", form.elements.folder_id.value);
+      const response = await fetch("/notes", {
+        method: "POST",
+        body: copy,
+        headers: { Accept: "application/json" },
+        credentials: "same-origin",
+      }).catch(() => null);
+      const answer = response ? await response.json().catch(() => ({})) : {};
+      if (response && response.status === 201 && typeof answer.url === "string") {
+        dirty = false;
+        location.assign(answer.url);
+      } else {
+        keep.disabled = false;
+        why.textContent = answer.error || "Bewaren lukte niet; probeer het opnieuw.";
+      }
+    });
+    load.addEventListener("click", () => {
+      if (confirm("Jouw wijzigingen gaan dan verloren. Doorgaan?")) {
+        dirty = false;
+        location.reload();
+      }
+    });
+  }
+
+  function button(label, kind) {
+    const element = document.createElement("button");
+    element.type = "button";
+    element.className = kind;
+    element.textContent = label;
+    return element;
+  }
+
+  // The tree asks before it changes this note: then it starts from our revision.
+  document.addEventListener("notes:flush", (event) => {
+    event.detail.saved = saveNow();
+  });
+
+  // --- leaving the page: save first ----------------------------------------
+
+  function readingUrl() {
+    return `${form.action}?view=read`;
+  }
+
+  async function leaveTo(url) {
+    if (await saveNow()) {
+      location.assign(url);
+    }
+  }
+
+  document.addEventListener("click", (event) => {
+    const link = event.target.closest("a[href]");
+    if (
+      event.defaultPrevented || // the tree's own buttons, inside its links
+      !link ||
+      !(dirty || saving) ||
+      link.origin !== location.origin ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    ) {
+      return;
+    }
+    event.preventDefault();
+    leaveTo(link.href);
+  });
+  window.addEventListener("beforeunload", (event) => {
+    if (dirty || saving) {
+      event.preventDefault(); // the browser asks whether to leave
+    }
+  });
+}
+
+// --- looks: only design tokens, as everywhere (docs/frontend-design.md) ----
+
+function theme() {
+  return EditorView.theme({
+    "&": {
+      minHeight: "60vh",
+      color: "var(--foreground)",
+      backgroundColor: "var(--surface)",
+      border: "1px solid var(--border)",
+      borderRadius: "var(--radius-md)",
+      fontSize: "15px",
+    },
+    "&.cm-focused": {
+      outline: "2px solid var(--focus-ring)",
+      outlineOffset: "2px",
+    },
+    ".cm-scroller": {
+      fontFamily: "var(--font-sans)",
+      lineHeight: "1.65",
+    },
+    ".cm-content": {
+      padding: "var(--space-lg) var(--space-xl)",
+      caretColor: "var(--foreground)",
+      maxWidth: "75ch",
+    },
+    ".cm-cursor": { borderLeftColor: "var(--foreground)" },
+  });
+}
+
+function markdownStyle() {
+  return HighlightStyle.define([
+    { tag: tags.heading1, fontSize: "1.6em", fontWeight: "700" },
+    { tag: tags.heading2, fontSize: "1.35em", fontWeight: "700" },
+    { tag: tags.heading3, fontSize: "1.15em", fontWeight: "600" },
+    {
+      tag: [tags.heading4, tags.heading5, tags.heading6],
+      fontWeight: "600",
+    },
+    { tag: tags.strong, fontWeight: "700" },
+    { tag: tags.emphasis, fontStyle: "italic" },
+    { tag: tags.strikethrough, textDecoration: "line-through" },
+    { tag: [tags.link, tags.url], color: "var(--primary)" },
+    {
+      tag: tags.monospace,
+      fontFamily: "var(--font-mono)",
+      fontSize: "0.92em",
+    },
+    { tag: tags.quote, color: "var(--foreground-secondary)" },
+    // The Markdown marks themselves (#, **, >, -): there, but quiet.
+    {
+      tag: [tags.processingInstruction, tags.contentSeparator, tags.meta],
+      color: "var(--muted)",
+    },
+  ]);
+}

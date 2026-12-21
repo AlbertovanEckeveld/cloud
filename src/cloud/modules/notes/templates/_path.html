@@ -11,9 +11,9 @@
 {%- endmacro -%}
 
 {#- A folder to choose; `selected` is the one chosen now, None the top. -#}
-{%- macro folder_select(id, name, label, choices, selected) -%}
+{%- macro folder_select(id, name, label, choices, selected, form=none) -%}
 <label for="{{ id }}">{{ label }}</label>
-<select id="{{ id }}" name="{{ name }}">
+<select id="{{ id }}" name="{{ name }}"{% if form %} form="{{ form }}"{% endif %}>
   <option value=""{% if selected is none %} selected{% endif %}>Bovenaan (geen map)</option>
   {%- for folder_id, folder_label in choices %}
   <option value="{{ folder_id }}"{% if folder_id == selected %} selected{% endif %}>{{ folder_label }}</option>

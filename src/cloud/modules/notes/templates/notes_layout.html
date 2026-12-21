@@ -4,28 +4,42 @@
 {% from "_icon.html" import icon %}
 {% from "_tree.html" import branch %}
 {% block main_attrs %} class="main-wide"{% endblock %}
+{% block head %}
+  <script type="module" src="/static/notes/tree.js"></script>
+  {% block notes_head %}{% endblock %}
+{% endblock %}
 {% block content %}
   <div class="split">
     <div class="split-main">
       {% block pane %}{% endblock %}
     </div>
     <aside class="split-side">
-      <form class="tree-search" method="get" action="/notes" role="search">
-        <label class="visually-hidden" for="q">Zoeken in notities</label>
-        <input id="q" type="search" name="q" value="{{ query }}" maxlength="{{ max_query }}"
-               placeholder="Zoeken in notities">
-      </form>
-      <p class="tree-actions">
-        <a class="button" href="/notes/new">{{ icon("file-plus") }}<span>Nieuwe notitie</span></a>
-        <a class="button button-secondary" href="/notes/folders/new">{{ icon("folder-plus") }}<span>Nieuwe map</span></a>
-      </p>
-      <nav class="tree" aria-label="Mappen en notities">
+      <div class="tree-header">
+        <form class="tree-search" method="get" action="/notes" role="search">
+          <label class="visually-hidden" for="q">Zoeken in notities</label>
+          <input id="q" type="search" name="q" value="{{ query }}" maxlength="{{ max_query }}"
+                 placeholder="Zoeken">
+        </form>
+        {#- A form, not a link: it makes the note, then opens it; next to
+            the current page, as a new file in a file manager. -#}
+        <form method="post" action="/notes/new">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="folder_id" value="{{ here or '' }}">
+          <button class="icon-button" type="submit" title="Nieuwe notitie"
+                  aria-label="Nieuwe notitie">{{ icon("file-plus") }}</button>
+        </form>
+        <button class="icon-button" type="button" data-action="new-folder"
+                data-parent="{{ here or '' }}" title="Nieuwe map" aria-label="Nieuwe map"
+                hidden>{{ icon("folder-plus") }}</button>
+      </div>
+      <nav class="tree" aria-label="Mappen en notities" data-csrf="{{ csrf_token }}">
         {% if tree.folders or tree.notes %}
           {{ branch(tree.folders, tree.notes, opened, current) }}
         {% else %}
-          <p class="item-meta">Nog niets.</p>
+          <p class="item-meta tree-empty">Nog niets. Klik met de rechtermuisknop voor een nieuwe notitie of map.</p>
         {% endif %}
       </nav>
+      <p class="tree-status" id="tree-status" role="status"></p>
     </aside>
   </div>
 {% endblock %}

@@ -514,29 +514,48 @@ fieldset label input {
   }
 }
 
-.tree-search {
+/* Search, with "new note" and "new folder" as small buttons beside it. */
+.tree-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
   margin: 0 0 var(--space-md);
+}
+
+.tree-search {
+  flex: 1;
+  min-width: 0;
 }
 
 .tree-search input {
   max-width: none;
 }
 
-.tree-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-sm);
-  margin: 0 0 var(--space-lg);
-}
-
-.tree-actions .button {
-  flex: 1 1 auto;
-  justify-content: center;
-  padding-inline: var(--space-md);
-  font-size: var(--text-secondary);
+/* A form around a button (it makes something): laid out as the button. */
+.tree-header > form:not(.tree-search),
+.page-header-actions > form {
+  display: contents;
 }
 
 /* --- Tree: folders that open and close (native details), with notes ------------ */
+
+/* Room below the items: a right-click there is for something new. */
+.tree {
+  min-height: 12rem;
+  padding-bottom: var(--space-2xl);
+  border-radius: var(--radius-md);
+}
+
+.tree-status {
+  min-height: 1.5em;
+  margin: var(--space-sm) 0 0;
+  color: var(--muted);
+  font-size: var(--text-secondary);
+}
+
+.tree-status[data-kind="error"] {
+  color: var(--danger);
+}
 
 .tree ul {
   margin: 0;
@@ -551,9 +570,6 @@ fieldset label input {
 }
 
 .tree summary {
-  display: flex;
-  align-items: center;
-  border-radius: var(--radius-sm);
   cursor: pointer;
   list-style: none;
 }
@@ -562,11 +578,11 @@ fieldset label input {
   display: none;
 }
 
-/* The arrow that opens and closes a folder; the link beside it opens its page. */
+/* The arrow that opens and closes a folder. */
 .tree summary::before {
   content: "›";
   flex: none;
-  width: var(--space-lg);
+  width: var(--space-md);
   color: var(--muted);
   text-align: center;
   transition: transform var(--duration-fast) var(--easing);
@@ -576,18 +592,10 @@ fieldset label input {
   transform: rotate(90deg);
 }
 
-/* Notes line up with the folder names, past the arrow. */
-.tree li > a {
-  margin-left: var(--space-lg);
-}
-
-.tree summary:hover {
-  background: var(--surface-secondary);
-}
-
-.tree a {
+/* A folder (its summary) or a note (its link): one row each. */
+.tree .tree-item,
+.tree .tree-new {
   display: flex;
-  flex: 1;
   align-items: center;
   gap: var(--space-sm);
   min-width: 0;
@@ -598,29 +606,35 @@ fieldset label input {
   text-decoration: none;
 }
 
-.tree a span {
+/* Notes line up with the folder names, past the arrow. */
+.tree li > a.tree-item {
+  padding-left: calc(var(--space-md) + var(--space-lg));
+}
+
+.tree .tree-name {
+  flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.tree a .icon {
+.tree .tree-item > .icon {
   width: 16px;
   height: 16px;
   color: var(--muted);
 }
 
-.tree a:hover {
+.tree .tree-item:hover {
   background: var(--surface-secondary);
 }
 
-.tree a[aria-current="page"] {
+.tree .tree-item[aria-current="page"] {
   background: var(--primary-subtle);
   color: var(--primary);
   font-weight: var(--weight-medium);
 }
 
-.tree a[aria-current="page"] .icon {
+.tree .tree-item[aria-current="page"] > .icon {
   color: var(--primary);
 }
 
@@ -783,4 +797,223 @@ fieldset label input {
 .markdown .footnotes {
   color: var(--foreground-secondary);
   font-size: var(--text-secondary);
+}
+
+/* --- Note editor: a title as a heading, the text below it ---------------------- */
+
+.note-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.note-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-sm);
+}
+
+.save-status {
+  flex: 1;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-secondary);
+}
+
+.save-status[data-kind="error"] {
+  color: var(--danger);
+}
+
+/* The title reads as the page heading, and is typed in place. */
+.note-editor .title-input {
+  max-width: none;
+  padding: var(--space-xs) 0;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  border-radius: 0;
+  color: var(--foreground);
+  font-size: var(--text-page-title);
+  font-weight: var(--weight-semibold);
+  line-height: var(--line-height-tight);
+}
+
+.note-editor .title-input:hover {
+  border-bottom-color: var(--border);
+}
+
+.note-editor .title-input:focus-visible {
+  outline: 0;
+  border-bottom-color: var(--focus-ring);
+}
+
+.code-editor {
+  min-width: 0;
+}
+
+/* A small menu under its button: a native popover, no script needed. */
+.note-menu {
+  inset: auto;
+  min-width: 16rem;
+  margin: 0;
+  padding: var(--space-lg);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  color: var(--foreground);
+}
+
+.note-menu p {
+  margin: 0 0 var(--space-md);
+}
+
+.note-menu select {
+  max-width: none;
+}
+
+/* --- Tree: changing it in place ---------------------------------------------- */
+
+.tree .tree-item {
+  position: relative;
+}
+
+/* The ⋯ for the menu: on hover or focus, and always on touch screens. */
+.tree-more {
+  display: inline-flex;
+  margin-left: auto;
+  padding: 0 var(--space-xs);
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  opacity: 0;
+}
+
+.tree-item:hover .tree-more,
+.tree-item:focus-visible .tree-more {
+  opacity: 1;
+}
+
+.tree-more:hover {
+  background: var(--border);
+  color: var(--foreground);
+}
+
+@media (hover: none) {
+  .tree-more {
+    opacity: 1;
+  }
+}
+
+.tree .tree-input {
+  flex: 1;
+  min-width: 0;
+  max-width: none;
+  min-height: 0;
+  padding: 1px var(--space-xs);
+  font-size: var(--text-secondary);
+}
+
+.tree .tree-new {
+  padding-left: calc(var(--space-md) + var(--space-lg));
+}
+
+.tree .tree-new .icon {
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+}
+
+/* Where a dragged note or folder would go. */
+.tree .drop-target,
+.tree.drop-target {
+  outline: 2px dashed var(--primary);
+  outline-offset: -2px;
+  background: var(--primary-subtle);
+}
+
+/* --- Context menu: the right mouse button, Shift+F10 or ⋯ -------------------- */
+
+.context-menu {
+  position: fixed;
+  inset: auto;
+  min-width: 14rem;
+  margin: 0;
+  padding: var(--space-xs);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  color: var(--foreground);
+}
+
+.context-menu button {
+  display: flex;
+  width: 100%;
+  min-height: 32px;
+  padding: var(--space-xs) var(--space-sm);
+  background: transparent;
+  color: var(--foreground);
+  font-weight: var(--weight-regular);
+  text-align: left;
+}
+
+.context-menu button:hover,
+.context-menu button:focus-visible {
+  background: var(--primary-subtle);
+  outline: 0;
+}
+
+.context-menu .icon {
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+}
+
+.context-menu span {
+  flex: 1;
+}
+
+.context-menu kbd {
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: var(--text-caption);
+}
+
+.context-menu .menu-danger,
+.context-menu .menu-danger .icon {
+  color: var(--danger);
+}
+
+.context-menu hr {
+  margin: var(--space-xs) 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+/* --- Dialog: one short question, as "move to" -------------------------------- */
+
+.move-dialog {
+  width: min(28rem, calc(100vw - 2 * var(--space-lg)));
+  padding: var(--space-xl);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  color: var(--foreground);
+}
+
+.move-dialog::backdrop {
+  background: var(--overlay);
+}
+
+.move-dialog h2 {
+  margin-top: 0;
+  font-size: var(--text-card-title);
+  overflow-wrap: anywhere;
+}
+
+.move-dialog select {
+  max-width: none;
+  margin-bottom: var(--space-lg);
 }

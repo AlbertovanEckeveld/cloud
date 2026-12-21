@@ -11,7 +11,7 @@ from pathlib import Path
 from starlette.datastructures import FormData
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import RedirectResponse, Response
+from starlette.responses import JSONResponse, RedirectResponse, Response
 
 from cloud.core import ui, web
 from cloud.core.auth import CurrentUser
@@ -41,6 +41,15 @@ async def tree_of(request: Request, user: CurrentUser) -> Tree:
     """For a page after a failed change: that transaction is rolled back."""
     async with pool(request).connection() as conn:
         return await service.tree(conn, user.id)
+
+
+def wants_json(request: Request) -> bool:
+    # The page's own scripts; a form without a script gets pages as before.
+    return "application/json" in request.headers.get("accept", "")
+
+
+def json(content: dict[str, object], status: int = 200) -> Response:
+    return JSONResponse(content, status, headers={"Cache-Control": "no-store"})
 
 
 def text(form: FormData, name: str) -> str:
@@ -115,6 +124,8 @@ def render(
         "chains": all_chains,
         "opened": opened,
         "current": current,
+        # Where something new goes: next to what is open, as in a file manager.
+        "here": open_folder,
         "query": query,
         "max_query": service.MAX_QUERY_LENGTH,
     }
