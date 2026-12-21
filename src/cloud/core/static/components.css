@@ -799,6 +799,57 @@ fieldset label input {
   font-size: var(--text-secondary);
 }
 
+/* --- [[Links]] between notes, and where a note is linked from ------------------- */
+
+/* A missing note looks like a link with a dashed line: a click makes it. */
+.markdown .wikilink-missing {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  text-decoration: underline dashed;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.markdown .wikilink-missing:disabled {
+  cursor: progress;
+}
+
+span.wikilink-missing {
+  cursor: help;
+}
+
+.markdown .wikilink-ambiguous {
+  color: var(--warning);
+  text-decoration: underline dotted;
+  cursor: help;
+}
+
+.backlinks {
+  margin-top: var(--space-2xl);
+  padding-top: var(--space-lg);
+  border-top: 1px solid var(--border);
+}
+
+.backlinks h2 {
+  margin: 0 0 var(--space-sm);
+  color: var(--foreground-secondary);
+  font-size: var(--text-secondary);
+  font-weight: var(--weight-semibold);
+}
+
+.backlinks ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.backlinks li {
+  padding: var(--space-xs) 0;
+}
+
 /* --- Note editor: a title as a heading, the text below it ---------------------- */
 
 .note-editor {

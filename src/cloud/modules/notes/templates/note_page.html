@@ -6,7 +6,8 @@
 {% from "_path.html" import path, folder_select %}
 {% block title %}{{ note.title }}{% endblock %}
 {% block notes_head %}
-  {% if not reading %}<script type="module" src="/static/notes/editor.js"></script>{% endif %}
+  {% if reading %}<script type="module" src="/static/notes/links.js"></script>
+  {% else %}<script type="module" src="/static/notes/editor.js"></script>{% endif %}
 {% endblock %}
 {% block pane %}
   {{ path(chain) }}
@@ -17,7 +18,8 @@
       <h1>{{ note.title }}</h1>
       <a class="button button-secondary" href="/notes/{{ note.id }}">{{ icon("pencil") }}<span>Bewerken</span></a>
     </header>
-    {#- Rendered on the server without raw HTML or unsafe links (markdown.py). -#}
+    {#- Rendered on the server without raw HTML or unsafe links (markdown.py).
+        A [[link]] to a note that is not there yet is a button: links.js. -#}
     <article class="markdown">{{ html }}</article>
     <p class="item-meta">Gewijzigd {{ note.updated_at.strftime("%d-%m-%Y %H:%M") }}</p>
   {% else %}
@@ -48,5 +50,16 @@
         <button class="button-danger" type="submit">Notitie verwijderen</button>
       </form>
     </div>
+  {% endif %}
+  {% if linked_from %}
+    <section class="backlinks" aria-labelledby="backlinks-heading">
+      <h2 id="backlinks-heading">Gelinkt vanuit ({{ linked_from|length }})</h2>
+      <ul>
+        {% for source, chain in linked_from %}
+          <li><a href="/notes/{{ source.id }}">{{ source.title }}</a>
+            {%- if chain %} <span class="item-meta">{{ chain|map(attribute="folder.name")|join(" / ") }}</span>{% endif %}</li>
+        {% endfor %}
+      </ul>
+    </section>
   {% endif %}
 {% endblock %}
