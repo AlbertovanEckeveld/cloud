@@ -11,10 +11,18 @@ import pytest
 from web_support import Client
 
 
+def links_in(pattern: bytes, body: bytes) -> set[str]:
+    found = re.search(pattern, body, re.DOTALL)
+    assert found is not None
+    return {m.decode() for m in re.findall(rb'href="(/[^"#]*)"', found.group(0))}
+
+
 def menu_links(body: bytes) -> set[str]:
-    nav = re.search(rb'<nav class="sidebar".*?</nav>', body, re.DOTALL)
-    assert nav is not None
-    return {m.decode() for m in re.findall(rb'href="(/[^"#]*)"', nav.group(0))}
+    return links_in(rb'<nav class="sidebar".*?</nav>', body)
+
+
+def account_links(body: bytes) -> set[str]:
+    return links_in(rb'<div class="account-menu".*?</div>', body)
 
 
 @pytest.mark.asyncio
@@ -26,9 +34,27 @@ async def test_a_member_sees_the_menu_without_admin_pages(
     page = await client.get("/")
 
     links = menu_links(page.body)
-    assert {"/", "/organizations", "/account/mfa", "/account/apps"} <= links
-    assert "/account/appearance" in links
-    assert not any(link.startswith("/admin") for link in links)
+    assert {"/", "/organizations"} <= links
+    assert not any(link.startswith(("/admin", "/account")) for link in links)
+
+
+@pytest.mark.asyncio
+async def test_the_account_pages_are_under_the_profile_button(
+    client: Client, username: str
+) -> None:
+    await client.login(username)
+
+    page = await client.get("/")
+
+    assert b'popovertarget="account-menu"' in page.body
+    assert account_links(page.body) == {
+        "/account/mfa",
+        "/account/apps",
+        "/account/appearance",
+    }
+    menu = re.search(rb'<div class="account-menu".*?</div>', page.body, re.DOTALL)
+    assert menu is not None
+    assert b'action="/logout"' in menu.group(0)
 
 
 @pytest.mark.asyncio

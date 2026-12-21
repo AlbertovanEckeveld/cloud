@@ -44,30 +44,20 @@
 
 /* --- Buttons of the shell ------------------------------------------------------- */
 
-.icon-button,
-.button-ghost {
-  background: transparent;
-  color: var(--foreground-secondary);
-}
-
 .icon-button {
   justify-content: center;
   min-width: 36px;
   padding: var(--space-sm);
+  background: transparent;
+  color: var(--foreground-secondary);
 }
 
-.button-ghost {
-  border-color: var(--border-strong);
-}
-
-.icon-button:hover,
-.button-ghost:hover {
+.icon-button:hover {
   background: var(--surface-secondary);
   color: var(--foreground);
 }
 
-.icon-button:active,
-.button-ghost:active {
+.icon-button:active {
   background: var(--primary-subtle);
 }
 
@@ -178,21 +168,96 @@
   white-space: nowrap;
 }
 
-.user-menu {
+/* --- Account menu: under the name in the topbar ----------------------------------- */
+
+.account-button {
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  background: transparent;
+  border-color: transparent;
+  color: var(--foreground-secondary);
+}
+
+.account-button:hover,
+.account-button:has(+ .account-menu:popover-open) {
+  background: var(--surface-secondary);
+  color: var(--foreground);
+}
+
+.account-name {
+  max-width: 16em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* In the top layer, so no z-index; fixed under the topbar, which is sticky. */
+.account-menu {
+  position: fixed;
+  inset: auto;
+  top: calc(var(--topbar-height) - var(--space-xs));
+  right: var(--space-xl);
+  width: max-content;
+  min-width: 220px;
+  max-width: calc(100vw - 2 * var(--space-lg));
+  margin: 0;
+  padding: var(--space-sm);
+  background: var(--surface-elevated);
+  color: var(--foreground);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+}
+
+.account-menu-name {
+  margin: 0;
+  padding: var(--space-sm) var(--space-md);
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-menu ul {
+  margin: 0;
+  padding: 0 0 var(--space-xs);
+  list-style: none;
+  border-bottom: 1px solid var(--border);
+}
+
+.account-menu form {
+  margin: 0;
+  padding-top: var(--space-xs);
+}
+
+.account-menu a,
+.account-menu button {
   display: flex;
   align-items: center;
   gap: var(--space-md);
-}
-
-.user-menu form {
-  margin: 0;
-}
-
-.user-name {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-sm);
+  width: 100%;
+  padding: var(--space-sm) var(--space-md);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-md);
   color: var(--foreground-secondary);
+  font-weight: var(--weight-medium);
+  text-align: left;
+  text-decoration: none;
+}
+
+.account-menu a:hover,
+.account-menu button:hover {
+  background: var(--surface-secondary);
+  color: var(--foreground);
+}
+
+/* The current page: colour and a bar, as in the sidebar. */
+.account-menu a[aria-current="page"] {
+  background: var(--primary-subtle);
+  color: var(--primary);
+  box-shadow: inset 3px 0 0 var(--primary);
 }
 
 /* --- Widths --------------------------------------------------------------------- */
@@ -255,8 +320,11 @@
     padding: 0 var(--space-lg);
   }
 
-  .user-name span,
-  .logout-label {
+  .account-menu {
+    right: var(--space-lg);
+  }
+
+  .account-name {
     position: absolute;
     width: 1px;
     height: 1px;
