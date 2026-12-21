@@ -264,3 +264,25 @@ we met de OpenID-conformance-suite.
 - **Een groep die een client eist, kan niet worden verwijderd**
   (`ON DELETE RESTRICT` en een nette melding), zodat toegang nooit stil
   opengaat of dichtvalt.
+
+## Aanvulling (2026-12-21): toestemming onthouden (consentbeheer, deel 2)
+
+- **`oauth_consents`** (migratie 019): per gebruiker en app wat er is
+  toegestaan, een jaar geldig. Alleen voor apps van derden; first-party apps
+  vragen nooit toestemming.
+- **`/authorize` slaat de pagina over** als de onthouden toestemming alles
+  dekt wat nu gevraagd wordt; dan werkt ook `prompt=none`. Meer vragen toont
+  de pagina weer, en "Toestaan" onthoudt dan precies wat getoond is
+  (vervangen, nooit samengevoegd: wat de gebruiker nu niet zag, blijft niet
+  hangen). `prompt=consent` toont de pagina altijd. "Weigeren" vergeet ook
+  de eerdere toestemming. De audit-trail laat zien of een code op onthouden
+  toestemming kwam (`remembered`).
+- **Toestemming is geen toegangsregel.** De regel van de client
+  (organisatie, rol, groep) wordt eerst gecontroleerd; onthouden toestemming
+  komt daar nooit voorbij.
+- **Vergeten** gebeurt:
+  - bij intrekken op `/account/apps` (samen met de tokens, één knop per app;
+    de audit noemt `consent`)
+  - als een beheerder de scopes van de client inperkt
+  - bij het verwijderen van de client of de gebruiker (cascade)
+  - na een jaar (dagelijkse opruiming).

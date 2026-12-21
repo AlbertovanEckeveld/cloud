@@ -1383,6 +1383,7 @@ async def purge_expired(conn: Conn) -> None:
     await repo.purge_authorization_codes(conn)
     await repo.purge_access_tokens(conn)
     await repo.purge_refresh_families(conn)
+    await repo.purge_consents(conn)
 
 
 async def _authorize_platform(

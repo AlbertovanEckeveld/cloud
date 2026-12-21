@@ -63,7 +63,7 @@ async def test_an_app_with_a_refresh_family_is_listed(
     assert (access.client_id, access.client_name) == (proxmox.id, "Proxmox")
     assert access.devices == 2
     assert access.scope == frozenset({"openid", "profile", "offline_access"})
-    assert access.since <= access.last_used
+    assert access.last_used is not None and access.since <= access.last_used
 
 
 @pytest.mark.asyncio
@@ -120,7 +120,7 @@ async def test_withdrawing_ends_the_apps_tokens_and_is_audited(
         " WHERE created_at = now() AND action = 'identity.oauth_access_withdrawn'"
     )
     assert await cursor.fetchall() == [
-        (alice.id, proxmox.client_id, IP, {"devices": 1})
+        (alice.id, proxmox.client_id, IP, {"devices": 1, "consent": False})
     ]
 
 

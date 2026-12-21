@@ -635,6 +635,11 @@ class PendingAuthorization:
         """prompt=none: the client wants no page shown at all."""
         return self._request.payload.data.get("prompt") == "none"
 
+    @property
+    def consent_forced(self) -> bool:
+        """prompt=consent: ask the user, even if they allowed it before."""
+        return "consent" in str(self._request.payload.data.get("prompt", "")).split()
+
     def decide(self, approved: bool) -> OAuthReply:
         reply: OAuthReply = self._server.create_authorization_response(
             self._request,

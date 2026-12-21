@@ -1091,6 +1091,7 @@ async def list_app_access(conn: Conn, user_id: uuid.UUID) -> list[AppAccess]:
             devices=row[3],
             since=row[4],
             last_used=row[5],
+            consent_until=None,
         )
         for row in await cursor.fetchall()
     ]
@@ -1111,6 +1112,77 @@ async def revoke_user_client_grants(
         [user_id, client_id],
     )
     return cursor.rowcount
+
+
+async def get_consent_scope(
+    conn: Conn, user_id: uuid.UUID, client_id: uuid.UUID
+) -> frozenset[str] | None:
+    """What this user allowed this app, if that has not expired."""
+    cursor = await conn.execute(
+        "SELECT scope FROM oauth_consents"
+        " WHERE user_id = %s AND client_id = %s AND expires_at > now()",
+        [user_id, client_id],
+    )
+    row = await cursor.fetchone()
+    return None if row is None else frozenset(row[0].split())
+
+
+async def save_consent(
+    conn: Conn,
+    user_id: uuid.UUID,
+    client_id: uuid.UUID,
+    scope: str,
+    lifetime: timedelta,
+) -> None:
+    # Replaced, never merged: only what the page just showed is remembered.
+    await conn.execute(
+        "INSERT INTO oauth_consents (id, user_id, client_id, scope, expires_at,"
+        " created_at, updated_at) VALUES (%s, %s, %s, %s, now() + %s, now(), now())"
+        " ON CONFLICT (user_id, client_id)"
+        " DO UPDATE SET scope = excluded.scope, expires_at = excluded.expires_at",
+        [uuid.uuid7(), user_id, client_id, scope, lifetime],
+    )
+
+
+async def delete_consent(conn: Conn, user_id: uuid.UUID, client_id: uuid.UUID) -> bool:
+    """Forget one consent; whether a live one was there."""
+    cursor = await conn.execute(
+        "DELETE FROM oauth_consents WHERE user_id = %s AND client_id = %s"
+        " RETURNING expires_at > now()",
+        [user_id, client_id],
+    )
+    row = await cursor.fetchone()
+    return row is not None and bool(row[0])
+
+
+async def delete_client_consents(conn: Conn, client_id: uuid.UUID) -> None:
+    await conn.execute("DELETE FROM oauth_consents WHERE client_id = %s", [client_id])
+
+
+async def list_consents(conn: Conn, user_id: uuid.UUID) -> list[AppAccess]:
+    """Per app, the user's live consent, in the shape of the access list."""
+    cursor = await conn.execute(
+        "SELECT c.id, c.name, o.scope, o.created_at, o.expires_at"
+        " FROM oauth_consents o JOIN oauth_clients c ON c.id = o.client_id"
+        " WHERE o.user_id = %s AND o.expires_at > now()",
+        [user_id],
+    )
+    return [
+        AppAccess(
+            client_id=row[0],
+            client_name=row[1],
+            scope=frozenset(row[2].split()),
+            devices=0,
+            since=row[3],
+            last_used=None,
+            consent_until=row[4],
+        )
+        for row in await cursor.fetchall()
+    ]
+
+
+async def purge_consents(conn: Conn) -> None:
+    await conn.execute("DELETE FROM oauth_consents WHERE expires_at <= now()")
 
 
 async def purge_refresh_families(conn: Conn) -> None:

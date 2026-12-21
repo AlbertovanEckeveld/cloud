@@ -108,14 +108,16 @@ class OAuthClient:
 
 @dataclass(frozen=True, slots=True)
 class AppAccess:
-    """An app that holds a user's account: its live refresh families."""
+    """An app with access to a user's account: live refresh families, a
+    remembered consent, or both."""
 
     client_id: uuid.UUID
     client_name: str
-    scope: frozenset[str]  # of all its families together
+    scope: frozenset[str]  # of all its families and its consent together
     devices: int  # live families: one per login with offline_access
     since: datetime
-    last_used: datetime
+    last_used: datetime | None  # None: no live family, only a consent
+    consent_until: datetime | None  # None: nothing remembered
 
 
 @dataclass(frozen=True, slots=True)

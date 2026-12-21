@@ -7,6 +7,8 @@
     {% for scope in scopes %}<li>{{ scope }}</li>{% endfor %}
   </ul>
   <p>Je wachtwoord krijgt de app nooit te zien.</p>
+  <p>Sta je het toe, dan vraagt de app dit een jaar lang niet opnieuw. Je kunt
+    het altijd intrekken bij <a href="/account/apps">Apps met toegang</a>.</p>
   <form method="post" action="/authorize?{{ query }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button type="submit" name="decision" value="allow">Toestaan</button>

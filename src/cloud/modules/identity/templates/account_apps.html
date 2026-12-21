@@ -3,8 +3,9 @@
 {% block content %}
   <h1>Apps met toegang</h1>
   <p><a href="/">Terug</a></p>
-  <p>Deze apps kunnen bij je account, ook als je niet bent ingelogd. Trek je de
-    toegang in, dan moet je bij die app opnieuw inloggen.</p>
+  <p>Deze apps kunnen bij je account, ook als je niet bent ingelogd, of hoeven
+    je niet opnieuw om toestemming te vragen. Trek je de toegang in, dan moet je
+    bij die app opnieuw inloggen en opnieuw toestemming geven.</p>
   {% for app in apps %}
     <h2>{{ app.client_name }}</h2>
     <ul>
@@ -12,14 +13,18 @@
         {% if scope in app.scope %}<li>{{ text }}</li>{% endif %}
       {% endfor %}
     </ul>
-    <p>Sinds {{ app.since.strftime("%d-%m-%Y") }}, laatst gebruikt
-      {{ app.last_used.strftime("%d-%m-%Y %H:%M") }}
+    <p>Sinds {{ app.since.strftime("%d-%m-%Y") }}
+      {%- if app.last_used %}, laatst gebruikt
+        {{ app.last_used.strftime("%d-%m-%Y %H:%M") }}{% endif %}
       {%- if app.devices > 1 %}, op {{ app.devices }} apparaten{% endif %}.</p>
+    {% if app.consent_until %}
+      <p>Toestemming onthouden tot {{ app.consent_until.strftime("%d-%m-%Y") }}.</p>
+    {% endif %}
     <form method="post" action="/account/apps/{{ app.client_id }}/withdraw">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <button type="submit">Toegang intrekken</button>
     </form>
   {% else %}
-    <p>Geen enkele app heeft nu blijvende toegang tot je account.</p>
+    <p>Geen enkele app heeft nu toegang tot je account.</p>
   {% endfor %}
 {% endblock %}

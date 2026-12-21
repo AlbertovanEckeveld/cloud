@@ -63,6 +63,8 @@ type Conn = AsyncConnection[TupleRow]
 
 # Short-lived on purpose: the client exchanges it within seconds (RFC 9700).
 CODE_LIFETIME = timedelta(seconds=60)
+# A year: long enough not to nag, short enough to be asked again now and then.
+CONSENT_LIFETIME = timedelta(days=365)
 CLIENT_ID = re.compile(r"[A-Za-z0-9_-]{16,64}")
 MAX_SESSION_TOKEN = 100
 MAX_CODE_LENGTH = 100  # ours are 48 characters
@@ -128,12 +130,25 @@ async def authorize(
         # Before consent and before any code: there is nothing to agree to.
         await _audit_access_denied(conn, client, user_id)
         return pending.decide(False)
+    remembered = False
     if decision is None and not client.first_party:
-        if pending.silent:
+        remembered = not pending.consent_forced and await _consent_covers(
+            conn, user_id, client, pending.scope
+        )
+        if not remembered and pending.silent:
             return pending.consent_required()
-        return ConsentNeeded(client_name=client.name, scope=pending.scope)
-    approved = decision is True or (decision is None and client.first_party)
+        if not remembered:
+            return ConsentNeeded(client_name=client.name, scope=pending.scope)
+    # Past this point: a first-party app, a remembered consent, or a decision.
+    approved = decision is not False
     reply = pending.decide(approved)
+    if decision is True:
+        await repo.save_consent(
+            conn, user_id, client.id, " ".join(pending.scope), CONSENT_LIFETIME
+        )
+    elif decision is False:
+        # Saying no to this request withdraws what was allowed before, too.
+        await repo.delete_consent(conn, user_id, client.id)
     await repo.purge_authorization_codes(conn)
     for code in context.new_codes:
         await repo.insert_authorization_code(
@@ -147,10 +162,17 @@ async def authorize(
             actor_id=user_id,
             target_type="oauth_client",
             target_id=client.client_id,
-            details={"scope": " ".join(pending.scope)},
+            details={"scope": " ".join(pending.scope), "remembered": remembered},
         ),
     )
     return reply
+
+
+async def _consent_covers(
+    conn: Conn, user_id: uuid.UUID, client: OAuthClient, scope: tuple[str, ...]
+) -> bool:
+    allowed = await repo.get_consent_scope(conn, user_id, client.id)
+    return allowed is not None and allowed >= set(scope)
 
 
 async def token(
@@ -365,8 +387,25 @@ async def _audit_access_denied(
 
 
 async def list_app_access(conn: Conn, user_id: uuid.UUID) -> list[AppAccess]:
-    """The apps that hold this user's account (refresh tokens), for the user."""
-    return await repo.list_app_access(conn, user_id)
+    """The apps with access to this user's account, for the user.
+
+    One entry per app: its live refresh families and its remembered consent
+    together, so that one "withdraw" ends both.
+    """
+    apps = {a.client_id: a for a in await repo.list_app_access(conn, user_id)}
+    for consent in await repo.list_consents(conn, user_id):
+        held = apps.get(consent.client_id)
+        apps[consent.client_id] = (
+            consent
+            if held is None
+            else replace(
+                held,
+                scope=held.scope | consent.scope,
+                since=min(held.since, consent.since),
+                consent_until=consent.consent_until,
+            )
+        )
+    return sorted(apps.values(), key=lambda a: (a.client_name.lower(), a.client_id))
 
 
 async def withdraw_app_access(
@@ -382,8 +421,9 @@ async def withdraw_app_access(
     without access, or no such app) is the same quiet answer.
     """
     ended = await repo.revoke_user_client_grants(conn, user_id, client_id)
+    forgotten = await repo.delete_consent(conn, user_id, client_id)
     client = await repo.get_oauth_client_by_id(conn, client_id)
-    if ended == 0 or client is None:
+    if (ended == 0 and not forgotten) or client is None:
         return
     await record(
         conn,
@@ -394,7 +434,7 @@ async def withdraw_app_access(
             target_type="oauth_client",
             target_id=client.client_id,
             ip=ip,
-            details={"devices": ended},
+            details={"devices": ended, "consent": forgotten},
         ),
     )
 
@@ -619,6 +659,7 @@ async def admin_update_client(
     if narrowed:
         # Otherwise a refresh family keeps a scope the client no longer has.
         await repo.revoke_client_oauth_grants(conn, id)
+        await repo.delete_client_consents(conn, id)
     await _audit_client(
         conn,
         "identity.oauth_client_updated",

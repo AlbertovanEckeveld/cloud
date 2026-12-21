@@ -2,6 +2,7 @@
 
 import uuid
 from collections.abc import AsyncIterator
+from datetime import timedelta
 
 import pytest
 import pytest_asyncio
@@ -147,3 +148,28 @@ async def test_the_home_page_links_to_the_apps(client: Client, username: str) ->
     await client.login(username)
 
     assert b'href="/account/apps"' in (await client.get("/")).body
+
+
+@pytest.mark.asyncio
+async def test_a_remembered_consent_is_shown_and_withdrawn(
+    client: Client, username: str, app: OAuthClient, migrated_database: Secret
+) -> None:
+    async with await AsyncConnection.connect(migrated_database.reveal()) as conn:
+        user = await repo.get_user_by_username(conn, username)
+        assert user is not None
+        await repo.save_consent(
+            conn, user.id, app.id, "openid profile", timedelta(days=365)
+        )
+        await conn.commit()
+    await client.login(username)
+
+    page = await client.get("/account/apps")
+    assert app.name.encode() in page.body
+    assert b"Toestemming onthouden tot" in page.body
+    assert b"laatst gebruikt" not in page.body  # no tokens: never used yet
+
+    token = await csrf_from(page)
+    await client.post(f"/account/apps/{app.id}/withdraw", {"csrf_token": token})
+
+    async with await AsyncConnection.connect(migrated_database.reveal()) as conn:
+        assert await repo.get_consent_scope(conn, user.id, app.id) is None
