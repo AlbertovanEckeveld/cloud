@@ -136,6 +136,12 @@ wordt nooit stil overschreven.
     `notes.links_updated`, met alleen het id.
   - De links *uit* een verplaatste notitie gaan niet mee: een `[[Titel]]`
     daarin kan na de verplaatsing een andere notitie vinden.
+  - Op de pagina (N3c-2): elke hernoeming en verplaatsing antwoordt met
+    `relinked`, de ids van de herschreven notities. De boom slaat de editor
+    eerst op, zegt "De links in n andere notities zijn bijgewerkt", en laadt
+    de pagina opnieuw als de open notitie erbij is. De titel in de editor
+    wordt bewaard bij het verlaten van het veld of Enter (Escape zet hem
+    terug), niet bij elke letter: één hernoeming herschrijft links één keer.
 - **Links in de editor** (N3b, `static/notes/editor-links.js`):
   - na `[[` een lijst van je notities. De titel alleen als de server de
     notitie daarmee vindt, anders het pad; de lijst komt uit de boom op de

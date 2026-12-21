@@ -26,7 +26,7 @@ from cloud.modules.notes.errors import (
     NoteConflictError,
     NoteNotFoundError,
 )
-from cloud.modules.notes.models import Note, NoteSummary, Tree
+from cloud.modules.notes.models import Changed, Note, NoteSummary, Tree
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -198,7 +198,7 @@ async def update(request: Request) -> Response:
         try:
             # One transaction: if the move fails, the edit is undone too.
             async with screen.pool(request).connection() as conn, conn.transaction():
-                note = await service.update_note(
+                saved = await service.update_note(
                     conn,
                     user.id,
                     note_id,
@@ -206,16 +206,24 @@ async def update(request: Request) -> Response:
                     title=title,
                     body=body,
                 )
+                note, relinked = saved.item, saved.relinked
                 if moves and note.folder_id != folder_id:
-                    note = await service.move_note(
+                    moved = await service.move_note(
                         conn,
                         user.id,
                         note_id,
                         base_revision=note.revision,
                         folder_id=folder_id,
                     )
+                    note, relinked = moved.item, relinked + moved.relinked
             if screen.wants_json(request):
-                return screen.json({"revision": note.revision, "title": note.title})
+                return screen.json(
+                    {
+                        "revision": note.revision,
+                        "title": note.title,
+                        "relinked": [str(id_) for id_ in relinked],
+                    }
+                )
             return RedirectResponse(f"/notes/{note_id}?saved=1", status_code=303)
         except NoteNotFoundError:
             raise HTTPException(status_code=404) from None
@@ -272,7 +280,9 @@ async def delete(request: Request) -> Response:
 async def rename(request: Request) -> Response:
     """Only the title, in place in the tree; the text stays as it is."""
 
-    async def change(conn: service.Conn, owner: uuid.UUID, form: FormData) -> Note:
+    async def change(
+        conn: service.Conn, owner: uuid.UUID, form: FormData
+    ) -> Changed[Note]:
         return await service.rename_note(
             conn,
             owner,
@@ -287,7 +297,9 @@ async def rename(request: Request) -> Response:
 async def move(request: Request) -> Response:
     """Into another folder: dragged in the tree, or from its menu."""
 
-    async def change(conn: service.Conn, owner: uuid.UUID, form: FormData) -> Note:
+    async def change(
+        conn: service.Conn, owner: uuid.UUID, form: FormData
+    ) -> Changed[Note]:
         return await service.move_note(
             conn,
             owner,
@@ -337,7 +349,7 @@ async def follow_link(request: Request) -> Response:
 
 async def _tree_change(
     request: Request,
-    change: Callable[[service.Conn, uuid.UUID, FormData], Awaitable[Note]],
+    change: Callable[[service.Conn, uuid.UUID, FormData], Awaitable[Changed[Note]]],
 ) -> Response:
     """A change from the tree: the answer, in JSON, is the note as it is now."""
     user = current_user(request)
@@ -346,15 +358,22 @@ async def _tree_change(
     form = await web.checked_form(request, max_fields=3)
     try:
         async with screen.pool(request).connection() as conn:
-            note = await change(conn, user.id, form)
+            changed = await change(conn, user.id, form)
     except NoteNotFoundError:
         raise HTTPException(status_code=404) from None
     except NoteConflictError:
         return screen.json({"error": CHANGED}, 409)
     except (InvalidNoteError, NameTakenError, FolderNotFoundError) as refused:
         return screen.json({"error": _message(refused)}, 400)
+    note = changed.item
     return screen.json(
-        {"revision": note.revision, "title": note.title, "url": f"/notes/{note.id}"}
+        {
+            "revision": note.revision,
+            "title": note.title,
+            "url": f"/notes/{note.id}",
+            # Other notes, rewritten: the page reloads one that is open.
+            "relinked": [str(id_) for id_ in changed.relinked],
+        }
     )
 
 

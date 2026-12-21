@@ -29,6 +29,15 @@ class NoteSummary:
 
 
 @dataclass(frozen=True, slots=True)
+class Changed[T]:
+    """A note or folder after a rename or move, and the other notes whose
+    [[links]] to it that change rewrote (ADR-0006)."""
+
+    item: T
+    relinked: tuple[uuid.UUID, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class Folder:
     id: uuid.UUID
     parent_id: uuid.UUID | None  # None: at the top

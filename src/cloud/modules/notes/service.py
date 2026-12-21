@@ -30,7 +30,14 @@ from cloud.modules.notes.errors import (
     NoteNotFoundError,
 )
 from cloud.modules.notes.links import Resolution, Resolver
-from cloud.modules.notes.models import Folder, FolderNode, Note, NoteSummary, Tree
+from cloud.modules.notes.models import (
+    Changed,
+    Folder,
+    FolderNode,
+    Note,
+    NoteSummary,
+    Tree,
+)
 
 type Conn = AsyncConnection[TupleRow]
 
@@ -151,7 +158,7 @@ async def update_note(
     base_revision: int,
     title: str,
     body: str,
-) -> Note:
+) -> Changed[Note]:
     async with conn.transaction():  # see _unique_name
         title, body = _check_title(title), _check_body(body)
         # Most saves keep the title: only a new one makes links to it change.
@@ -168,9 +175,8 @@ async def update_note(
             raise await _why_note_unchanged(conn, owner_id, note_id)
         await repo.replace_links(conn, owner_id, note.id, markdown.link_targets(body))
         await _audit(conn, "notes.updated", owner_id, "note", note.id)
-        if plan is not None:
-            await _relink(conn, owner_id, plan)
-    return note
+        relinked = () if plan is None else await _relink(conn, owner_id, plan)
+    return Changed(note, relinked)
 
 
 async def rename_note(
@@ -180,7 +186,7 @@ async def rename_note(
     *,
     base_revision: int,
     title: str,
-) -> Note:
+) -> Changed[Note]:
     """Only the title, from the tree: the text stays as it is."""
     title = _check_title(title)
     async with conn.transaction():  # see _unique_name
@@ -190,8 +196,8 @@ async def rename_note(
         if note is None:
             raise await _why_note_unchanged(conn, owner_id, note_id)
         await _audit(conn, "notes.renamed", owner_id, "note", note.id)
-        await _relink(conn, owner_id, plan)
-    return note
+        relinked = await _relink(conn, owner_id, plan)
+    return Changed(note, relinked)
 
 
 async def move_note(
@@ -201,7 +207,7 @@ async def move_note(
     *,
     base_revision: int,
     folder_id: uuid.UUID | None,
-) -> Note:
+) -> Changed[Note]:
     """Into another folder, or to the top (None)."""
     async with conn.transaction():  # see _unique_name
         if folder_id is not None:
@@ -214,8 +220,8 @@ async def move_note(
         if note is None:
             raise await _why_note_unchanged(conn, owner_id, note_id)
         await _audit(conn, "notes.moved", owner_id, "note", note.id)
-        await _relink(conn, owner_id, plan)
-    return note
+        relinked = await _relink(conn, owner_id, plan)
+    return Changed(note, relinked)
 
 
 async def delete_note(
@@ -293,7 +299,7 @@ async def rename_folder(
     *,
     base_revision: int,
     name: str,
-) -> Folder:
+) -> Changed[Folder]:
     async with conn.transaction():  # see _unique_name
         name = _check_name(name, MAX_FOLDER_NAME_LENGTH)
         plan = await _links_into(conn, owner_id, lambda r: r.notes_under(folder_id))
@@ -304,8 +310,8 @@ async def rename_folder(
         if folder is None:
             raise await _why_folder_unchanged(conn, owner_id, folder_id)
         await _audit(conn, "notes.folder_renamed", owner_id, "note_folder", folder.id)
-        await _relink(conn, owner_id, plan)
-    return folder
+        relinked = await _relink(conn, owner_id, plan)
+    return Changed(folder, relinked)
 
 
 async def move_folder(
@@ -315,7 +321,7 @@ async def move_folder(
     *,
     base_revision: int,
     parent_id: uuid.UUID | None,
-) -> Folder:
+) -> Changed[Folder]:
     """Into another folder, or to the top (None); never into itself."""
     async with conn.transaction():  # see _unique_name
         # All the user's folders, locked: two moves at once cannot make a loop
@@ -340,8 +346,8 @@ async def move_folder(
         if folder is None:
             raise await _why_folder_unchanged(conn, owner_id, folder_id)
         await _audit(conn, "notes.folder_moved", owner_id, "note_folder", folder.id)
-        await _relink(conn, owner_id, plan)
-    return folder
+        relinked = await _relink(conn, owner_id, plan)
+    return Changed(folder, relinked)
 
 
 async def delete_folder(
@@ -418,13 +424,16 @@ async def _links_into(
     return _LinksInto(before, notes, sources)
 
 
-async def _relink(conn: Conn, owner_id: uuid.UUID, plan: _LinksInto) -> None:
+async def _relink(
+    conn: Conn, owner_id: uuid.UUID, plan: _LinksInto
+) -> tuple[uuid.UUID, ...]:
     """After the change: each link to a moved or renamed note that no longer
     names it is written as it should be now. A note's links to itself stay:
     its text may be open in an editor that would save over them."""
     if not plan.sources:
-        return
+        return ()
     after = Resolver(await tree(conn, owner_id))
+    relinked: list[uuid.UUID] = []
     # In a fixed order: two changes at once lock the notes alike, no deadlock.
     for source_id in sorted(plan.sources):
         note = await repo.get_note_for_update(conn, owner_id, source_id)
@@ -438,6 +447,8 @@ async def _relink(conn: Conn, owner_id: uuid.UUID, plan: _LinksInto) -> None:
         await repo.set_body(conn, owner_id, note.id, body)
         await repo.replace_links(conn, owner_id, note.id, markdown.link_targets(body))
         await _audit(conn, "notes.links_updated", owner_id, "note", note.id)
+        relinked.append(note.id)
+    return tuple(relinked)
 
 
 def _new_name(

@@ -19,6 +19,8 @@ function start(nav) {
   const currentNote = editing ? editing.action.split("/").pop() : null;
   const menu = contextMenu();
   let statusTimer = null;
+  // A message for after a reload, which would otherwise wipe it.
+  const CARRIED = "notes:status";
 
   // --- small helpers ------------------------------------------------------
 
@@ -96,8 +98,16 @@ function start(nav) {
 
   // --- after a change: show the new tree ----------------------------------
 
-  async function refresh(changed) {
-    if (!editing || changed === currentNote) {
+  // `relinked`: other notes whose [[links]] the change rewrote (ADR-0006).
+  async function refresh(changed, relinked = []) {
+    const note = relinked.length === 1
+      ? "De links in 1 andere notitie zijn bijgewerkt."
+      : `De links in ${relinked.length} andere notities zijn bijgewerkt.`;
+    if (relinked.length) {
+      sessionStorage.setItem(CARRIED, note);
+    }
+    // Its text changed on the server: the editor would hold the old one.
+    if (!editing || changed === currentNote || relinked.includes(currentNote)) {
       // A list or folder page shows the change too; the editor has saved.
       location.reload();
       return;
@@ -127,6 +137,15 @@ function start(nav) {
       }
     }
     decorate();
+    sayCarried();
+  }
+
+  function sayCarried() {
+    const carried = sessionStorage.getItem(CARRIED);
+    if (carried) {
+      sessionStorage.removeItem(CARRIED);
+      say(carried);
+    }
   }
 
   // --- the actions --------------------------------------------------------
@@ -175,16 +194,15 @@ function start(nav) {
       return;
     }
     act(async () => {
-      if (id === currentNote && !(await saveEditor())) {
+      // Always: links in the open note may be rewritten too.
+      if (!(await saveEditor())) {
         return;
       }
       const revision = item.dataset.revision;
-      if (kind === "note") {
-        await post(`/notes/${id}/move`, { revision, folder_id: folderId });
-      } else {
-        await post(`/notes/folders/${id}/move`, { revision, parent_id: folderId });
-      }
-      await refresh(id);
+      const answer = kind === "note"
+        ? await post(`/notes/${id}/move`, { revision, folder_id: folderId })
+        : await post(`/notes/folders/${id}/move`, { revision, parent_id: folderId });
+      await refresh(id, answer.relinked);
     });
   }
 
@@ -232,21 +250,21 @@ function start(nav) {
         return;
       }
       act(async () => {
+        let answer;
         try {
-          if (id === currentNote && !(await saveEditor())) {
+          // Always: links in the open note may be rewritten too.
+          if (!(await saveEditor())) {
             throw new Problem("Sla eerst je tekst op.");
           }
           const revision = item.dataset.revision;
-          if (kind === "note") {
-            await post(`/notes/${id}/rename`, { revision, title: newName });
-          } else {
-            await post(`/notes/folders/${id}/rename`, { revision, name: newName });
-          }
+          answer = kind === "note"
+            ? await post(`/notes/${id}/rename`, { revision, title: newName })
+            : await post(`/notes/folders/${id}/rename`, { revision, name: newName });
         } catch (error) {
           retry();
           throw error;
         }
-        await refresh(id);
+        await refresh(id, answer.relinked);
       });
     });
     label.hidden = true;
@@ -624,6 +642,13 @@ function start(nav) {
     }
   }
   decorate();
+  sayCarried();
+
+  // The editor saved a new title, and links to it elsewhere were rewritten:
+  // the tree takes their new revisions, so its next change is not refused.
+  document.addEventListener("notes:relinked", (event) => {
+    act(() => refresh(null, event.detail.relinked));
+  });
 }
 
 // --- building blocks ---------------------------------------------------------

@@ -104,9 +104,11 @@ async def test_the_list_is_paged(db: Conn, alice: User) -> None:
 async def test_an_update_gets_a_new_revision(db: Conn, alice: User) -> None:
     note = await service.create_note(db, alice.id, title="a", body="1")
 
-    updated = await service.update_note(
-        db, alice.id, note.id, base_revision=note.revision, title="b", body="2"
-    )
+    updated = (
+        await service.update_note(
+            db, alice.id, note.id, base_revision=note.revision, title="b", body="2"
+        )
+    ).item
 
     assert (updated.title, updated.body) == ("b", "2")
     assert updated.revision > note.revision
@@ -117,9 +119,11 @@ async def test_an_update_on_an_old_revision_is_a_conflict(
 ) -> None:
     # Two tabs: both start from the same revision, the second must not win.
     note = await service.create_note(db, alice.id, title="a", body="1")
-    first = await service.update_note(
-        db, alice.id, note.id, base_revision=note.revision, title="a", body="tab 1"
-    )
+    first = (
+        await service.update_note(
+            db, alice.id, note.id, base_revision=note.revision, title="a", body="tab 1"
+        )
+    ).item
 
     with pytest.raises(NoteConflictError) as conflict:
         await service.update_note(
@@ -268,9 +272,16 @@ async def test_the_database_also_refuses_too_long(db: Conn, alice: User) -> None
 
 async def test_changes_are_audited_without_content(db: Conn, alice: User) -> None:
     note = await service.create_note(db, alice.id, title="Dagboek", body="geheim")
-    updated = await service.update_note(
-        db, alice.id, note.id, base_revision=note.revision, title="Dagboek", body="x"
-    )
+    updated = (
+        await service.update_note(
+            db,
+            alice.id,
+            note.id,
+            base_revision=note.revision,
+            title="Dagboek",
+            body="x",
+        )
+    ).item
     await service.delete_note(db, alice.id, note.id, base_revision=updated.revision)
 
     events = await audit_events(db)
@@ -422,9 +433,11 @@ async def test_a_new_note_only_goes_in_ones_own_folder(
 async def test_a_rename_keeps_the_text(db: Conn, alice: User) -> None:
     note = await service.create_note(db, alice.id, title="Plan", body="stap 1")
 
-    renamed = await service.rename_note(
-        db, alice.id, note.id, base_revision=note.revision, title="  Plan Q1 "
-    )
+    renamed = (
+        await service.rename_note(
+            db, alice.id, note.id, base_revision=note.revision, title="  Plan Q1 "
+        )
+    ).item
 
     assert (renamed.title, renamed.body) == ("Plan Q1", "stap 1")
     assert renamed.revision > note.revision

@@ -44,6 +44,10 @@ function start(form) {
   let saving = null; // the save under way, a Promise
   let timer = null;
   let stopped = false; // after a conflict: never save over it
+  // The title a save sends. Kept on leaving the field or Enter, not while
+  // typing: a new title rewrites the links to this note elsewhere
+  // (ADR-0006), and that should happen once, not for every letter.
+  let keptTitle = title.value;
 
   const show = (text, kind = "") => {
     status.textContent = text; // textContent: never parsed as HTML
@@ -96,16 +100,31 @@ function start(form) {
   document.getElementById("save-button").hidden = true;
 
   // The title, and the folder (in the menu, joined by form="note-form").
-  title.addEventListener("input", changed);
+  const keepTitle = () => {
+    const typed = title.value.trim();
+    if (!typed) {
+      title.value = keptTitle; // a note always has a title
+    } else if (typed !== keptTitle) {
+      keptTitle = typed;
+      changed();
+    }
+  };
+  title.addEventListener("blur", keepTitle);
   document.addEventListener("change", (event) => {
     if (event.target.form === form && event.target !== title) {
       changed();
     }
   });
-  // Enter in the title goes to the text, instead of sending the form.
+  // Enter keeps the title and goes to the text, instead of sending the
+  // form; Escape puts the kept title back.
   title.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
       event.preventDefault();
+      keepTitle();
+      view.focus();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      title.value = keptTitle;
       view.focus();
     }
   });
@@ -144,11 +163,13 @@ function start(form) {
   async function send() {
     dirty = false; // typing from now on makes it dirty again
     show("Opslaan…");
+    const fields = new FormData(form);
+    fields.set("title", keptTitle);
     let response;
     try {
       response = await fetch(form.action, {
         method: "POST",
-        body: new FormData(form),
+        body: fields,
         headers: { Accept: "application/json" },
         credentials: "same-origin",
       });
@@ -164,6 +185,11 @@ function start(form) {
         field.value = String(answer.revision);
       }
       renameInTree(answer.title, answer.revision);
+      if (Array.isArray(answer.relinked) && answer.relinked.length) {
+        document.dispatchEvent(
+          new CustomEvent("notes:relinked", { detail: { relinked: answer.relinked } }),
+        );
+      }
       if (dirty) {
         timer = setTimeout(saveNow, SAVE_AFTER_MS);
         show("Niet opgeslagen");
@@ -336,7 +362,7 @@ function start(form) {
     leaveTo(link.href);
   });
   window.addEventListener("beforeunload", (event) => {
-    if (dirty || saving) {
+    if (dirty || saving || title.value.trim() !== keptTitle) {
       event.preventDefault(); // the browser asks whether to leave
     }
   });

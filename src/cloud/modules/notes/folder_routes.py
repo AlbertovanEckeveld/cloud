@@ -28,7 +28,7 @@ from cloud.modules.notes.errors import (
     LimitReachedError,
     NameTakenError,
 )
-from cloud.modules.notes.models import Folder
+from cloud.modules.notes.models import Changed, Folder
 
 NAME_INVALID = (
     "Een mapnaam is verplicht: één regel, hooguit "
@@ -53,7 +53,7 @@ type Refusal = (
     | FolderNotFoundError
 )
 type Change = Callable[
-    [service.Conn, uuid.UUID, uuid.UUID, FormData], Awaitable[Folder | None]
+    [service.Conn, uuid.UUID, uuid.UUID, FormData], Awaitable[Changed[Folder] | None]
 ]
 
 
@@ -105,7 +105,7 @@ async def create(request: Request) -> Response:
 async def rename(request: Request) -> Response:
     async def change(
         conn: service.Conn, owner: uuid.UUID, folder_id: uuid.UUID, form: FormData
-    ) -> Folder:
+    ) -> Changed[Folder]:
         return await service.rename_folder(
             conn,
             owner,
@@ -120,7 +120,7 @@ async def rename(request: Request) -> Response:
 async def move(request: Request) -> Response:
     async def change(
         conn: service.Conn, owner: uuid.UUID, folder_id: uuid.UUID, form: FormData
-    ) -> Folder:
+    ) -> Changed[Folder]:
         return await service.move_folder(
             conn,
             owner,
@@ -155,7 +155,7 @@ async def _change(request: Request, change: Change, *, max_fields: int) -> Respo
     form = await web.checked_form(request, max_fields=max_fields)
     try:
         async with screen.pool(request).connection() as conn:
-            folder = await change(conn, user.id, folder_id, form)
+            changed = await change(conn, user.id, folder_id, form)
     except FolderNotFoundError as missing:
         # Its own folder: not there. Otherwise the folder it was to go into.
         async with screen.pool(request).connection() as conn:
@@ -173,7 +173,11 @@ async def _change(request: Request, change: Change, *, max_fields: int) -> Respo
         FolderNotEmptyError,
     ) as refused:
         return screen.json({"error": _message(refused)}, 400)
-    return screen.json({} if folder is None else _answer(folder))
+    if changed is None:
+        return screen.json({})
+    # Other notes, rewritten: the page reloads one that is open.
+    relinked = [str(id_) for id_ in changed.relinked]
+    return screen.json({**_answer(changed.item), "relinked": relinked})
 
 
 def _answer(folder: Folder) -> dict[str, object]:
