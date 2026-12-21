@@ -230,3 +230,18 @@ we met de OpenID-conformance-suite.
 - **Een nieuwe sleutel maakt de oude meteen ongeldig.** Toegekende toegang
   blijft: een sleutel alleen geeft geen tokens. `make create-client` maakt
   alleen openbare clients.
+
+## Aanvulling (2026-12-21): apps met toegang (consentbeheer, deel 1)
+
+- **`/account/apps`** toont elke gebruiker de apps die blijvend bij zijn account
+  kunnen: een levende refresh-familie (niet ingetrokken, niet verlopen, met een
+  ongebruikt token dat niet idle-verlopen is). Per app: wat ze mag, sinds
+  wanneer, laatst gebruikt en op hoeveel apparaten.
+- **Intrekken** beëindigt de families en access-tokens van die ene app voor die
+  ene gebruiker, zonder wachtwoord: het neemt alleen toegang weg. Wie het
+  account is, komt uit de sessie en staat in elke query. Niets om in te trekken
+  (ook: andermans app, onbekend id) geeft hetzelfde stille antwoord; alleen
+  echt intrekken komt in de audit-trail (`identity.oauth_access_withdrawn`).
+- **Kortlevende toegang zonder `offline_access`** (hoogstens 10 minuten) staat
+  er niet bij. Toestemming onthouden voor apps van derden is een aparte keuze
+  (een nieuwe tabel) en volgt niet nu.

@@ -22,6 +22,7 @@ from psycopg.rows import TupleRow
 from cloud.core.audit import AuditEvent, DetailValue, Outcome, record
 from cloud.modules.identity import repo
 from cloud.modules.identity.models import (
+    AppAccess,
     AuthorizationCode,
     ClientType,
     OAuthClient,
@@ -341,6 +342,41 @@ async def _audit_access_denied(
             actor_id=user_id,
             target_type="oauth_client",
             target_id=client.client_id,
+        ),
+    )
+
+
+async def list_app_access(conn: Conn, user_id: uuid.UUID) -> list[AppAccess]:
+    """The apps that hold this user's account (refresh tokens), for the user."""
+    return await repo.list_app_access(conn, user_id)
+
+
+async def withdraw_app_access(
+    conn: Conn,
+    user_id: uuid.UUID,
+    client_id: uuid.UUID,
+    *,
+    ip: IPv4Address | IPv6Address | None,
+) -> None:
+    """End one app's access to this user's own account.
+
+    No password asked: it only takes access away. Nothing to end (an app
+    without access, or no such app) is the same quiet answer.
+    """
+    ended = await repo.revoke_user_client_grants(conn, user_id, client_id)
+    client = await repo.get_oauth_client_by_id(conn, client_id)
+    if ended == 0 or client is None:
+        return
+    await record(
+        conn,
+        AuditEvent(
+            action="identity.oauth_access_withdrawn",
+            outcome=Outcome.SUCCESS,
+            actor_id=user_id,
+            target_type="oauth_client",
+            target_id=client.client_id,
+            ip=ip,
+            details={"devices": ended},
         ),
     )
 

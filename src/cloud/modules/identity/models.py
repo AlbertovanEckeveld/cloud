@@ -98,6 +98,18 @@ class OAuthClient:
 
 
 @dataclass(frozen=True, slots=True)
+class AppAccess:
+    """An app that holds a user's account: its live refresh families."""
+
+    client_id: uuid.UUID
+    client_name: str
+    scope: frozenset[str]  # of all its families together
+    devices: int  # live families: one per login with offline_access
+    since: datetime
+    last_used: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class NewAuthorizationCode:
     """What /authorize hands out; the code itself is only its hash in the DB."""
 

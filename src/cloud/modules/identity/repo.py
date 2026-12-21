@@ -9,6 +9,7 @@ from psycopg.rows import TupleRow
 
 from cloud.modules.identity.models import (
     AccessToken,
+    AppAccess,
     AuthorizationCode,
     ClientType,
     Member,
@@ -933,6 +934,49 @@ async def delete_client_authorization_codes(conn: Conn, client_id: uuid.UUID) ->
     await conn.execute(
         "DELETE FROM authorization_codes WHERE client_id = %s", [client_id]
     )
+
+
+async def list_app_access(conn: Conn, user_id: uuid.UUID) -> list[AppAccess]:
+    """Per app, the user's families that can still be used."""
+    cursor = await conn.execute(
+        "SELECT c.id, c.name, string_agg(f.scope, ' '), count(DISTINCT f.id),"
+        " min(f.created_at), max(t.created_at)"
+        " FROM refresh_token_families f"
+        " JOIN oauth_clients c ON c.id = f.client_id"
+        " JOIN refresh_tokens t ON t.family_id = f.id"
+        " WHERE f.user_id = %s AND f.revoked_at IS NULL AND f.expires_at > now()"
+        " AND t.used_at IS NULL AND t.expires_at > now()"
+        " GROUP BY c.id, c.name ORDER BY lower(c.name), c.id",
+        [user_id],
+    )
+    return [
+        AppAccess(
+            client_id=row[0],
+            client_name=row[1],
+            scope=frozenset(row[2].split()),
+            devices=row[3],
+            since=row[4],
+            last_used=row[5],
+        )
+        for row in await cursor.fetchall()
+    ]
+
+
+async def revoke_user_client_grants(
+    conn: Conn, user_id: uuid.UUID, client_id: uuid.UUID
+) -> int:
+    """End one app's access for one user; how many families were live."""
+    cursor = await conn.execute(
+        "UPDATE refresh_token_families SET revoked_at = now()"
+        " WHERE user_id = %s AND client_id = %s AND revoked_at IS NULL"
+        " AND expires_at > now()",
+        [user_id, client_id],
+    )
+    await conn.execute(
+        "DELETE FROM access_tokens WHERE user_id = %s AND client_id = %s",
+        [user_id, client_id],
+    )
+    return cursor.rowcount
 
 
 async def purge_refresh_families(conn: Conn) -> None:
