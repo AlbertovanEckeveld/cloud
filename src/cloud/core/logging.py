@@ -71,6 +71,9 @@ def configure_logging(*, debug: bool) -> None:
     # Authlib logs whole tokens at DEBUG ("Issue token %r to %r") and
     # nothing we need below WARNING: even in debug mode only warnings pass.
     logging.getLogger("authlib").setLevel(logging.WARNING)
+    # botocore logs request headers at DEBUG, the signature included.
+    for name in ("boto3", "botocore", "s3transfer", "urllib3"):
+        logging.getLogger(name).setLevel(logging.WARNING)
 
 
 class RequestLogMiddleware:

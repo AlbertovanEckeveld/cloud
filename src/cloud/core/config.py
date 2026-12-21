@@ -60,6 +60,15 @@ class Config:
     signing_keys_dir: Path
 
 
+@dataclass(frozen=True, slots=True)
+class StorageConfig:
+    # The S3 API of RustFS. Without a path: buckets go in the path
+    # (path-style addressing), so a path here would shift every key.
+    endpoint: str
+    access_key: Secret
+    secret_key: Secret
+
+
 def load_config(environ: Mapping[str, str]) -> Config:
     """Build the config from `environ` (pass `os.environ` in production code).
 
@@ -99,6 +108,19 @@ def load_signing_keys_dir(environ: Mapping[str, str]) -> Path:
     if not path.is_absolute():
         raise ConfigError("CLOUD_SIGNING_KEYS_DIR must be an absolute path")
     return path
+
+
+def load_storage_config(environ: Mapping[str, str]) -> StorageConfig:
+    """Only the object storage settings (least privilege): kept apart from
+    Config until a module stores files, so nothing else needs these keys."""
+    environment = _parse_environment(environ.get("CLOUD_ENV", "production"))
+    return StorageConfig(
+        endpoint=_parse_storage_endpoint(
+            environ.get("CLOUD_S3_ENDPOINT", ""), environment
+        ),
+        access_key=_required_secret("CLOUD_S3_ACCESS_KEY", environ),
+        secret_key=_required_secret("CLOUD_S3_SECRET_KEY", environ),
+    )
 
 
 # Error messages name the variable but never echo its value: a secret pasted
@@ -168,6 +190,49 @@ def _parse_origin(value: str) -> str:
     if _is_ip_address(parts.hostname):
         raise ConfigError(message)
     return f"{parts.scheme}://{parts.netloc}"
+
+
+def _parse_storage_endpoint(value: str, environment: Environment) -> str:
+    # https, except in development: there plain http may go to a private IP
+    # address (the dev server, over NetBird). Never to a host name, which
+    # could resolve to anywhere.
+    message = (
+        "CLOUD_S3_ENDPOINT must be https://<host>[:port] (http only in"
+        " development, to a private IP address), without path, query or"
+        " user name"
+    )
+    parts = urlsplit(value)
+    if (
+        not parts.hostname
+        or parts.path not in ("", "/")
+        or parts.query
+        or parts.fragment
+        or parts.username is not None
+    ):
+        raise ConfigError(message)
+    plain_but_private = (
+        parts.scheme == "http"
+        and environment is Environment.DEVELOPMENT
+        and _is_private_ip_address(parts.hostname)
+    )
+    if parts.scheme != "https" and not plain_but_private:
+        raise ConfigError(message)
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def _required_secret(name: str, environ: Mapping[str, str]) -> Secret:
+    value = environ.get(name, "")
+    if not value:
+        raise ConfigError(f"{name} is required")
+    return Secret(value)
+
+
+def _is_private_ip_address(host: str) -> bool:
+    # Not global: private ranges, loopback and NetBird's 100.64.0.0/10.
+    try:
+        return not ipaddress.ip_address(host).is_global
+    except ValueError:
+        return False
 
 
 def _is_ip_address(host: str) -> bool:
