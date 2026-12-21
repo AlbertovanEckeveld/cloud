@@ -21,7 +21,7 @@ import secrets
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any  # Authlib is untyped; see the module docstring.
@@ -55,7 +55,8 @@ from cloud.modules.identity.models import (
 )
 from cloud.modules.identity.signing_keys import ALGORITHM
 
-SCOPES_SUPPORTED = ("openid", "profile", "email", "offline_access")
+# groups: only for an app of an organization, and only that organization's.
+SCOPES_SUPPORTED = ("openid", "profile", "email", "offline_access", "groups")
 # Confidential clients: HTTP Basic only. client_secret_post is left out: a
 # secret in the body is more easily logged, and the apps we know send Basic.
 CLIENT_AUTH_METHODS = ("client_secret_basic", "none")
@@ -75,6 +76,7 @@ CLAIMS_SUPPORTED = (
     "preferred_username",
     "email",
     "email_verified",
+    "groups",
 )
 # Short: without refresh tokens (G3) the client asks again with prompt=none.
 ACCESS_TOKEN_LIFETIME = timedelta(minutes=10)
@@ -130,6 +132,8 @@ class Context:
     signer: IdTokenSigner | None = None
     new_access_tokens: list[NewAccessToken] = field(default_factory=list)
     new_refresh_tokens: list[NewRefreshToken] = field(default_factory=list)
+    # The user's groups in the client's organization, for the groups claim.
+    user_groups: tuple[str, ...] = ()
     # A confidential client's secret, as stored: its SHA-256, in hex.
     client_secret_hash: str | None = None
     # /revoke: found by its hash beforehand; set to revoked if Authlib agrees
@@ -452,7 +456,7 @@ class _OpenID(OpenIDCode):  # type: ignore[misc]  # Authlib is untyped
         }
 
     def generate_user_info(self, user: User, scope: str) -> dict[str, object]:
-        return user_claims(user, scope)
+        return user_claims(user, scope, self.context.user_groups)
 
     def _signer(self) -> IdTokenSigner:
         if self.context.signer is None:
@@ -460,8 +464,14 @@ class _OpenID(OpenIDCode):  # type: ignore[misc]  # Authlib is untyped
         return self.context.signer
 
 
-def user_claims(user: User, scope: str) -> dict[str, object]:
-    """Only what the scope names: minimal claims (docs/identity-provider.md)."""
+def user_claims(
+    user: User, scope: str, groups: Sequence[str] = ()
+) -> dict[str, object]:
+    """Only what the scope names: minimal claims (docs/identity-provider.md).
+
+    `groups`: the user's groups in the client's organization, loaded by the
+    caller; a list of names, as apps such as Proxmox expect.
+    """
     scopes = scope.split()
     claims: dict[str, object] = {"sub": str(user.id)}
     if "profile" in scopes:
@@ -470,6 +480,8 @@ def user_claims(user: User, scope: str) -> dict[str, object]:
     if "email" in scopes and user.email is not None:
         claims["email"] = user.email
         claims["email_verified"] = False  # no mail server has ever checked it
+    if "groups" in scopes:
+        claims["groups"] = list(groups)
     return claims
 
 

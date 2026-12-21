@@ -12,7 +12,7 @@
   {% for scope in scopes_supported %}
     <label>
       <input type="checkbox" name="scope" value="{{ scope }}"{% if scope in draft.scopes %} checked{% endif %}>
-      {{ scope }}{% if scope == "openid" %} (verplicht){% elif scope == "offline_access" %} (blijft ingelogd: refresh-tokens){% endif %}
+      {{ scope }}{% if scope == "openid" %} (verplicht){% elif scope == "offline_access" %} (blijft ingelogd: refresh-tokens){% elif scope == "groups" %} (de groepen van de organisatie, alleen bij een app van een organisatie){% endif %}
     </label>
   {% endfor %}
 </fieldset>
@@ -37,6 +37,15 @@
   <select id="minimum_role" name="minimum_role">
     {% for role, label in roles %}
       <option value="{{ role }}"{% if draft.minimum_role == role %} selected{% endif %}>{{ label }}</option>
+    {% endfor %}
+  </select>
+</p>
+<p>
+  <label for="required_group">Vereiste groep (alleen bij een organisatie, en een groep van die organisatie)</label>
+  <select id="required_group" name="required_group">
+    <option value=""{% if not draft.required_group %} selected{% endif %}>Geen</option>
+    {% for value, label in all_groups %}
+      <option value="{{ value }}"{% if draft.required_group == value %} selected{% endif %}>{{ label }}</option>
     {% endfor %}
   </select>
 </p>

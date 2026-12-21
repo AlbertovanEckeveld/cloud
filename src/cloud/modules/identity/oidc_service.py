@@ -25,6 +25,7 @@ from cloud.modules.identity.models import (
     AppAccess,
     AuthorizationCode,
     ClientType,
+    Group,
     OAuthClient,
     Organization,
     RefreshToken,
@@ -166,6 +167,7 @@ async def token(
     client = code = refresh = user = refresh_hash = None
     owner: AuthorizationCode | RefreshToken | None = None
     shut_out = False
+    groups: tuple[str, ...] = ()
     secret_hash = None
     if not request.repeats_a_parameter:  # refused by issue_token
         data = request.payload.data
@@ -189,12 +191,15 @@ async def token(
             shut_out = not await _may_use(conn, client, user.id)
             if shut_out:
                 user = None  # issue_token refuses: invalid_grant
+            else:
+                groups = await _groups_for(conn, client, user.id)
     context = Context(
         client=client,
         client_secret_hash=secret_hash,
         code=code,
         refresh=refresh,
         user=user,
+        user_groups=groups,
         signer=IdTokenSigner(keys.active, issuer),
     )
     reply = issue_token(context, request)
@@ -319,7 +324,7 @@ async def userinfo(conn: Conn, access_token: str) -> dict[str, object] | None:
     client = await repo.get_oauth_client_by_id(conn, found.client_id)
     if client is None or not await _may_use(conn, client, user.id):
         return None
-    return user_claims(user, found.scope)
+    return user_claims(user, found.scope, await _groups_for(conn, client, user.id))
 
 
 async def _may_use(conn: Conn, client: OAuthClient, user_id: uuid.UUID) -> bool:
@@ -328,7 +333,20 @@ async def _may_use(conn: Conn, client: OAuthClient, user_id: uuid.UUID) -> bool:
         # Both None is open; one of them alone (the database forbids it) is not.
         return client.organization_id is None and client.minimum_role is None
     role = await repo.get_role(conn, client.organization_id, user_id)
-    return role_at_least(role, client.minimum_role)
+    if not role_at_least(role, client.minimum_role):
+        return False
+    return client.required_group_id is None or await repo.in_group(
+        conn, client.organization_id, client.required_group_id, user_id
+    )
+
+
+async def _groups_for(
+    conn: Conn, client: OAuthClient, user_id: uuid.UUID
+) -> tuple[str, ...]:
+    """The groups claim: only an app of an organization, only its groups."""
+    if client.organization_id is None:
+        return ()
+    return tuple(await repo.group_names(conn, client.organization_id, user_id))
 
 
 async def _audit_access_denied(
@@ -401,6 +419,7 @@ async def create_client(
     first_party: bool,
     organization_id: uuid.UUID | None,
     minimum_role: Role | None,
+    required_group_id: uuid.UUID | None = None,
     secret_hash: str | None = None,
     actor_id: uuid.UUID | None = None,
     ip: IPv4Address | IPv6Address | None = None,
@@ -423,8 +442,11 @@ async def create_client(
         first_party=first_party,
         organization_id=organization_id,
         minimum_role=minimum_role,
+        required_group_id=required_group_id,
     )
-    await _check_access(conn, organization_id, minimum_role)
+    await _check_access(
+        conn, organization_id, minimum_role, required_group_id, client.scopes
+    )
     await repo.insert_oauth_client(conn, client, secret_hash)
     await _audit_client(
         conn,
@@ -454,6 +476,12 @@ async def organizations_for_clients(
     return await repo.list_organizations(conn)
 
 
+async def groups_for_clients(conn: Conn, actor_id: uuid.UUID) -> list[Group]:
+    """The groups an app can require, for the client pages."""
+    await authorize_platform(conn, actor_id, PlatformPermission.CLIENTS_MANAGE)
+    return await repo.list_all_groups(conn)
+
+
 async def client_for_admin(
     conn: Conn, actor_id: uuid.UUID, id: uuid.UUID
 ) -> OAuthClient:
@@ -475,6 +503,7 @@ async def admin_create_client(
     first_party: bool,
     organization_id: uuid.UUID | None,
     minimum_role: Role | None,
+    required_group_id: uuid.UUID | None,
     confidential: bool,
     admin_password: str,
     ip: IPv4Address | IPv6Address | None,
@@ -489,8 +518,9 @@ async def admin_create_client(
     # Checked before the password, so a typo costs no attempt.
     _check_client_name(name)
     _check_redirect_uris(redirect_uris)
-    _check_scopes(scopes)
-    await _check_access(conn, organization_id, minimum_role)
+    await _check_access(
+        conn, organization_id, minimum_role, required_group_id, _check_scopes(scopes)
+    )
     if not await _confirmed(conn, actor_id, admin_password, ip):
         return None
     secret = _new_secret() if confidential else None
@@ -502,6 +532,7 @@ async def admin_create_client(
         first_party=first_party,
         organization_id=organization_id,
         minimum_role=minimum_role,
+        required_group_id=required_group_id,
         secret_hash=None if secret is None else _secret_digest(secret),
         actor_id=actor_id,
         ip=ip,
@@ -556,6 +587,7 @@ async def admin_update_client(
     first_party: bool,
     organization_id: uuid.UUID | None,
     minimum_role: Role | None,
+    required_group_id: uuid.UUID | None,
     admin_password: str,
     ip: IPv4Address | IPv6Address | None,
 ) -> bool:
@@ -573,8 +605,11 @@ async def admin_update_client(
         first_party=first_party,
         organization_id=organization_id,
         minimum_role=minimum_role,
+        required_group_id=required_group_id,
     )
-    await _check_access(conn, organization_id, minimum_role)
+    await _check_access(
+        conn, organization_id, minimum_role, required_group_id, changed.scopes
+    )
     if not await _confirmed(conn, actor_id, admin_password, ip):
         return False
     await repo.update_oauth_client(conn, changed)
@@ -636,6 +671,9 @@ async def _audit_client(
         if client.organization_id is None
         else str(client.organization_id),
         "minimum_role": None if client.minimum_role is None else client.minimum_role,
+        "required_group": None
+        if client.required_group_id is None
+        else str(client.required_group_id),
     }
     await record(
         conn,
@@ -652,14 +690,26 @@ async def _audit_client(
 
 
 async def _check_access(
-    conn: Conn, organization_id: uuid.UUID | None, minimum_role: Role | None
+    conn: Conn,
+    organization_id: uuid.UUID | None,
+    minimum_role: Role | None,
+    required_group_id: uuid.UUID | None,
+    scopes: frozenset[str],
 ) -> None:
+    """Who may log in, and what the client may learn about groups."""
     if (organization_id is None) != (minimum_role is None):
         raise InvalidInputError("an organization needs a minimum role, and back")
-    if organization_id is not None and not await repo.organization_exists(
-        conn, organization_id
-    ):
+    if organization_id is None:
+        if required_group_id is not None or "groups" in scopes:
+            # Groups belong to an organization: an app for everyone gets none.
+            raise InvalidInputError("groups only for an app of an organization")
+        return
+    if not await repo.organization_exists(conn, organization_id):
         raise InvalidInputError("no such organization")
+    if required_group_id is not None and (
+        await repo.get_group(conn, organization_id, required_group_id) is None
+    ):
+        raise InvalidInputError("the group is not of this organization")
 
 
 def _check_client_name(name: str) -> str:

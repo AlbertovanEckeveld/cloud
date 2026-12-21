@@ -51,6 +51,7 @@ def test_only_what_is_implemented_is_published() -> None:
         "profile",
         "email",
         "offline_access",
+        "groups",
     ]
     # Not implemented, and the spec's default for request_uri is true.
     assert document["request_parameter_supported"] is False

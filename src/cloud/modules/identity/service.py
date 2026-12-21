@@ -1299,6 +1299,9 @@ async def delete_group(
     actor_role = await _lock_and_get_actor_role(conn, actor_id, organization_id)
     _authorize(actor_role, OrganizationPermission.GROUPS_MANAGE)
     group = await _require_group(conn, organization_id, group_id)
+    if await repo.group_required_by_a_client(conn, group.id):
+        # The database refuses as well (RESTRICT); this says why.
+        raise ConflictError("an app requires this group")
     await repo.delete_group(conn, organization_id, group.id)
     await _audit(
         conn,

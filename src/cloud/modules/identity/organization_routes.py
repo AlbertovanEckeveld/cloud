@@ -36,6 +36,10 @@ GROUP_NAME_INVALID = "Een groepsnaam is 2-40 tekens: a-z, 0-9 of '-'."
 GROUP_TAKEN = "Deze groepsnaam bestaat al."
 ALREADY_IN_GROUP = "Dit lid zit al in de groep."
 NOT_IN_GROUP = "Deze groep of dit lid hoort niet bij deze organisatie."
+GROUP_IN_USE = (
+    "Een app vereist deze groep. Haal de groep eerst bij die app weg (de"
+    " platformbeheerder doet dat bij de apps)."
+)
 MAX_GROUP_NAME_INPUT = 100
 
 # One change to the member list, run once the actor is known to be a member.
@@ -158,6 +162,7 @@ async def group_delete(request: Request) -> Response:
         "identity.group_deleted",
         delete,
         _organization_url(request),
+        conflict=GROUP_IN_USE,
         invalid=NOT_IN_GROUP,
     )
 

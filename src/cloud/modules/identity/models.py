@@ -102,6 +102,8 @@ class OAuthClient:
     # organization with at least this role. Both set or both None.
     organization_id: uuid.UUID | None
     minimum_role: Role | None
+    # And, optionally, membership of this group of that organization.
+    required_group_id: uuid.UUID | None
 
 
 @dataclass(frozen=True, slots=True)

@@ -23,7 +23,11 @@ PASSWORD = "correct horse battery staple"
 IP = ipaddress.ip_address("192.0.2.61")
 GOOD = "https://app.example/callback"
 ALL_SCOPES = frozenset({"openid", "profile", "email", "offline_access"})
-OPEN = {"organization": None, "minimum_role": None}  # the access rule, audited
+OPEN = {
+    "organization": None,
+    "minimum_role": None,
+    "required_group": None,
+}  # the access rule, audited
 
 
 async def with_password(conn: Conn, name: str, *, admin: bool = False) -> User:
@@ -65,6 +69,7 @@ async def create(
         first_party=first_party,
         organization_id=None,
         minimum_role=None,
+        required_group_id=None,
         confidential=False,
         admin_password=password,
         ip=IP,
@@ -93,6 +98,7 @@ async def update(
         first_party=first_party,
         organization_id=None,
         minimum_role=None,
+        required_group_id=None,
         admin_password=password,
         ip=IP,
     )

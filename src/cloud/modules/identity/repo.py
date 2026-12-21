@@ -323,6 +323,32 @@ async def delete_group_membership(
     return cursor.rowcount > 0
 
 
+async def in_group(
+    conn: Conn, organization_id: uuid.UUID, group_id: uuid.UUID, user_id: uuid.UUID
+) -> bool:
+    cursor = await conn.execute(
+        "SELECT 1 FROM group_memberships"
+        " WHERE organization_id = %s AND group_id = %s AND user_id = %s",
+        [organization_id, group_id, user_id],
+    )
+    return await cursor.fetchone() is not None
+
+
+async def group_required_by_a_client(conn: Conn, group_id: uuid.UUID) -> bool:
+    cursor = await conn.execute(
+        "SELECT 1 FROM oauth_clients WHERE required_group_id = %s LIMIT 1", [group_id]
+    )
+    return await cursor.fetchone() is not None
+
+
+async def list_all_groups(conn: Conn) -> list[Group]:
+    """For the platform admin's client pages: every organization's groups."""
+    cursor = await conn.execute(
+        "SELECT id, organization_id, name FROM groups ORDER BY organization_id, name"
+    )
+    return [Group(r[0], r[1], r[2]) for r in await cursor.fetchall()]
+
+
 async def group_names(
     conn: Conn, organization_id: uuid.UUID, user_id: uuid.UUID
 ) -> list[str]:
@@ -730,8 +756,8 @@ async def insert_oauth_client(
     await conn.execute(
         "INSERT INTO oauth_clients (id, client_id, name, client_type, secret_hash,"
         " redirect_uris, scopes, first_party, organization_id, minimum_role,"
-        " created_at, updated_at)"
-        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now(), now())",
+        " required_group_id, created_at, updated_at)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now(), now())",
         [
             client.id,
             client.client_id,
@@ -743,6 +769,7 @@ async def insert_oauth_client(
             client.first_party,
             client.organization_id,
             _role_value(client.minimum_role),
+            client.required_group_id,
         ],
     )
 
@@ -750,7 +777,7 @@ async def insert_oauth_client(
 async def get_oauth_client(conn: Conn, client_id: str) -> OAuthClient | None:
     cursor = await conn.execute(
         "SELECT id, client_id, name, client_type, redirect_uris, scopes, first_party,"
-        " organization_id, minimum_role"
+        " organization_id, minimum_role, required_group_id"
         " FROM oauth_clients WHERE client_id = %s",
         [client_id],
     )
@@ -761,7 +788,7 @@ async def get_oauth_client(conn: Conn, client_id: str) -> OAuthClient | None:
 async def get_oauth_client_by_id(conn: Conn, id: uuid.UUID) -> OAuthClient | None:
     cursor = await conn.execute(
         "SELECT id, client_id, name, client_type, redirect_uris, scopes, first_party,"
-        " organization_id, minimum_role"
+        " organization_id, minimum_role, required_group_id"
         " FROM oauth_clients WHERE id = %s",
         [id],
     )
@@ -772,7 +799,7 @@ async def get_oauth_client_by_id(conn: Conn, id: uuid.UUID) -> OAuthClient | Non
 async def list_oauth_clients(conn: Conn) -> list[OAuthClient]:
     cursor = await conn.execute(
         "SELECT id, client_id, name, client_type, redirect_uris, scopes, first_party,"
-        " organization_id, minimum_role"
+        " organization_id, minimum_role, required_group_id"
         " FROM oauth_clients ORDER BY lower(name), id"
     )
     return [_oauth_client(row) for row in await cursor.fetchall()]
@@ -782,7 +809,8 @@ async def update_oauth_client(conn: Conn, client: OAuthClient) -> None:
     # client_id and client_type stay: apps are configured with the id.
     await conn.execute(
         "UPDATE oauth_clients SET name = %s, redirect_uris = %s, scopes = %s,"
-        " first_party = %s, organization_id = %s, minimum_role = %s WHERE id = %s",
+        " first_party = %s, organization_id = %s, minimum_role = %s,"
+        " required_group_id = %s WHERE id = %s",
         [
             client.name,
             list(client.redirect_uris),
@@ -790,6 +818,7 @@ async def update_oauth_client(conn: Conn, client: OAuthClient) -> None:
             client.first_party,
             client.organization_id,
             _role_value(client.minimum_role),
+            client.required_group_id,
             client.id,
         ],
     )
@@ -828,6 +857,7 @@ def _oauth_client(row: TupleRow) -> OAuthClient:
         first_party=row[6],
         organization_id=row[7],
         minimum_role=None if row[8] is None else Role(row[8]),
+        required_group_id=row[9],
     )
 
 

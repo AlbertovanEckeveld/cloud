@@ -297,6 +297,7 @@ async def create(
         first_party=False,
         organization_id=organization_id,
         minimum_role=minimum_role,
+        required_group_id=None,
         confidential=False,
         admin_password=PASSWORD,
         ip=IP,
@@ -356,6 +357,7 @@ async def test_the_admin_moves_an_app_to_everyone(db: Conn, app: OAuthClient) ->
         first_party=False,
         organization_id=None,
         minimum_role=None,
+        required_group_id=None,
         admin_password=PASSWORD,
         ip=IP,
     )

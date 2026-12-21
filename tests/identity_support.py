@@ -10,6 +10,7 @@ from psycopg.rows import TupleRow
 from cloud.modules.identity import repo
 from cloud.modules.identity.models import (
     ClientType,
+    Group,
     OAuthClient,
     Organization,
     Role,
@@ -48,6 +49,7 @@ async def seed_client(
     organization: Organization | None = None,
     minimum_role: Role = Role.MEMBER,
     secret: str | None = None,
+    required_group: Group | None = None,
 ) -> OAuthClient:
     """Inserted directly; open to everyone unless an organization is given.
 
@@ -63,6 +65,7 @@ async def seed_client(
         first_party=first_party,
         organization_id=None if organization is None else organization.id,
         minimum_role=None if organization is None else minimum_role,
+        required_group_id=None if required_group is None else required_group.id,
     )
     secret_hash = (
         None if secret is None else hashlib.sha256(secret.encode()).hexdigest()

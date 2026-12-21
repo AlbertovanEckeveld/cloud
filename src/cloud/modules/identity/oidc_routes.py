@@ -28,6 +28,7 @@ SCOPE_TEXT = {
     "profile": "Je naam en gebruikersnaam",
     "email": "Je e-mailadres",
     "offline_access": "Toegang houden als je niet bent ingelogd (tot 30 dagen)",
+    "groups": "In welke groepen je zit, binnen de organisatie van deze app",
 }
 DECISIONS = {"allow": True, "deny": False}
 FORM_URLENCODED = "application/x-www-form-urlencoded"

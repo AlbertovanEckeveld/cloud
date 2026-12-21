@@ -245,3 +245,22 @@ we met de OpenID-conformance-suite.
 - **Kortlevende toegang zonder `offline_access`** (hoogstens 10 minuten) staat
   er niet bij. Toestemming onthouden voor apps van derden is een aparte keuze
   (een nieuwe tabel) en volgt niet nu.
+
+## Aanvulling (2026-12-21): groepen
+
+- **Groepen horen bij één organisatie** en worden beheerd door owners en
+  admins (`GROUPS_MANAGE`). Samengestelde foreign keys (`organization_id`,
+  `group_id`/`user_id`) zorgen dat een groep en haar leden in dezelfde
+  organisatie zitten; de database dwingt dat af, niet alleen de code.
+- **Een client kan één groep eisen** (`required_group_id`, migratie 018),
+  naast organisatie en minimale rol. Dat mag alleen bij een client die aan
+  een organisatie gebonden is, en de groep moet van die organisatie zijn.
+  De eis wordt op dezelfde plekken gecontroleerd als de rol: `/authorize`,
+  code-inwisseling, refresh (de familie wordt ingetrokken) en `/userinfo`.
+- **Scope `groups`** geeft een claim `groups`: de namen van de groepen van
+  de gebruiker, alleen binnen de organisatie van de client (nooit groepen
+  uit andere organisaties). Ook alleen toegestaan bij een client met een
+  organisatie. Bedoeld voor apps zoals Proxmox (`groups-claim`).
+- **Een groep die een client eist, kan niet worden verwijderd**
+  (`ON DELETE RESTRICT` en een nette melding), zodat toegang nooit stil
+  opengaat of dichtvalt.

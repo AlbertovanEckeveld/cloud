@@ -16,7 +16,13 @@ from starlette.routing import Route
 from cloud.core.auth import CurrentUser, current_user
 from cloud.core.db import Pool
 from cloud.modules.identity import oidc_service, service
-from cloud.modules.identity.models import ClientType, OAuthClient, Organization, Role
+from cloud.modules.identity.models import (
+    ClientType,
+    Group,
+    OAuthClient,
+    Organization,
+    Role,
+)
 from cloud.modules.identity.oauth_server import SCOPES_SUPPORTED
 from cloud.modules.identity.web import (
     MAX_NAME_INPUT,
@@ -37,15 +43,18 @@ CLIENT_NOT_SAVED = (
     " verschillende, één per regel, elk https (of http op 127.0.0.1 of [::1]),"
     " zonder '#', gebruikersnaam of hoofdletters in de host. Scopes: altijd openid."
     " Kies wie mag inloggen: iedereen, of een organisatie met een minimale rol."
+    " Een vereiste groep en de scope groups alleen bij een app van een"
+    " organisatie, en dan een groep van die organisatie."
 )
 EVERYONE = "everyone"
 MAX_ACCESS_INPUT = 36  # a UUID
-# csrf, name, redirect URIs, four scopes, first party, access, role, type,
-# password.
-MAX_CLIENT_FIELDS = 13
+# csrf, name, redirect URIs, five scopes, first party, access, role, group,
+# type, password.
+MAX_CLIENT_FIELDS = 15
 CONFIDENTIAL = "confidential"
 
-type AccessRule = tuple[uuid.UUID | None, Role | None]
+# Organization, minimum role and required group.
+type AccessRule = tuple[uuid.UUID | None, Role | None, uuid.UUID | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +68,7 @@ class ClientForm:
     # As typed: "" (not chosen yet), EVERYONE or an organization's id.
     access: str
     minimum_role: str
+    required_group: str  # "" for none, or a group's id
     # Only read when creating: a client keeps its type.
     confidential: bool
 
@@ -101,6 +111,7 @@ async def admin_create_client(request: Request) -> Response:
                 first_party=form.first_party,
                 organization_id=rule[0],
                 minimum_role=rule[1],
+                required_group_id=rule[2],
                 confidential=form.confidential,
                 admin_password=admin_password,
                 ip=client_ip(request),
@@ -171,6 +182,7 @@ async def admin_update_client(request: Request) -> Response:
                 first_party=form.first_party,
                 organization_id=rule[0],
                 minimum_role=rule[1],
+                required_group_id=rule[2],
                 admin_password=admin_password,
                 ip=client_ip(request),
             )
@@ -256,12 +268,15 @@ def _parse_client_form(form: FormData) -> tuple[ClientForm, str] | None:
     admin_password = form.get("admin_password")
     scopes = form.getlist("scope")
     access, role = form.get("access", ""), form.get("minimum_role", "")
+    group = form.get("required_group", "")
     if (
         not isinstance(name, str)
         or not isinstance(uris, str)
         or not isinstance(admin_password, str)
         or not isinstance(access, str)
         or not isinstance(role, str)
+        or not isinstance(group, str)
+        or len(group) > MAX_ACCESS_INPUT
         or len(access) > MAX_ACCESS_INPUT
         or len(role) > MAX_ACCESS_INPUT
         or len(name) > MAX_NAME_INPUT
@@ -278,6 +293,7 @@ def _parse_client_form(form: FormData) -> tuple[ClientForm, str] | None:
         first_party=form.get("first_party") == "on",
         access=access,
         minimum_role=role,
+        required_group=group,
         confidential=form.get("client_type") == CONFIDENTIAL,
     )
     return typed, admin_password
@@ -285,10 +301,11 @@ def _parse_client_form(form: FormData) -> tuple[ClientForm, str] | None:
 
 def _access_rule(form: ClientForm) -> AccessRule | None:
     """None if no valid choice was made: there is no default on purpose."""
-    if form.access == EVERYONE:
-        return None, None
     try:
-        return uuid.UUID(form.access), Role(form.minimum_role)
+        group = uuid.UUID(form.required_group) if form.required_group else None
+        if form.access == EVERYONE:
+            return None, None, group  # a group here is refused by the service
+        return uuid.UUID(form.access), Role(form.minimum_role), group
     except ValueError:
         return None
 
@@ -357,8 +374,10 @@ async def _clients_page(
     async with pool.connection() as conn:
         clients = await oidc_service.list_clients(conn, actor.id)
         organizations = await oidc_service.organizations_for_clients(conn, actor.id)
+        groups = await oidc_service.groups_for_clients(conn, actor.id)
     context = {
         "groups": _grouped(clients, organizations),
+        "all_groups": _group_choices(groups, organizations),
         "organizations": organizations,
         "draft": form or _NEW_CLIENT,
         "scopes_supported": SCOPES_SUPPORTED,
@@ -385,13 +404,19 @@ async def _client_page(
         except oidc_service.UnknownClientError:
             raise HTTPException(status_code=404) from None
         organizations = await oidc_service.organizations_for_clients(conn, actor.id)
+        groups = await oidc_service.groups_for_clients(conn, actor.id)
     names = {o.id: o.name for o in organizations}
+    group_names = {g.id: g.name for g in groups}
     context = {
         "client": client,
         "organization_name": names.get(client.organization_id)
         if client.organization_id
         else None,
+        "required_group_name": group_names.get(client.required_group_id)
+        if client.required_group_id
+        else None,
         "organizations": organizations,
+        "all_groups": _group_choices(groups, organizations),
         "draft": form or _draft_of(client),
         "scopes_supported": SCOPES_SUPPORTED,
         "roles": ROLES,
@@ -427,8 +452,21 @@ def _draft_of(client: OAuthClient) -> ClientForm:
         if client.organization_id is None
         else str(client.organization_id),
         minimum_role="" if client.minimum_role is None else client.minimum_role,
+        required_group=""
+        if client.required_group_id is None
+        else str(client.required_group_id),
         confidential=client.client_type is ClientType.CONFIDENTIAL,
     )
+
+
+def _group_choices(
+    groups: list[Group], organizations: list[Organization]
+) -> list[tuple[str, str]]:
+    """(id, "organization / group") for the select: which group of which."""
+    names = {o.id: o.name for o in organizations}
+    return [
+        (str(g.id), f"{names.get(g.organization_id, '?')} / {g.name}") for g in groups
+    ]
 
 
 def _grouped(
@@ -450,6 +488,7 @@ _NEW_CLIENT = ClientForm(
     first_party=False,
     access="",  # no default: the admin chooses who may log in
     minimum_role=Role.MEMBER,
+    required_group="",
     confidential=False,
 )
 ROLES = (
