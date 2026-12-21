@@ -18,6 +18,7 @@ from cloud.core.csrf import OriginCheckMiddleware
 from cloud.core.db import Pool, create_pool, open_pool
 from cloud.core.errors import ErrorMiddleware, http_exception_handler
 from cloud.core.logging import RequestLogMiddleware, configure_logging
+from cloud.core.migrations import SCHEMA_VERSION, check_schema_version
 from cloud.core.security_headers import SecurityHeadersMiddleware
 from cloud.modules.identity import oidc_routes, passwords, signing_keys
 from cloud.modules.identity import routes as identity_routes
@@ -71,6 +72,10 @@ def create_app(config: Config) -> Starlette:
         pool = create_pool(config.database_url)
         try:
             await open_pool(pool)
+            # Before any request: a half-migrated database gives errors at
+            # best and skipped checks at worst (fail securely).
+            async with pool.connection() as conn:
+                await check_schema_version(conn, SCHEMA_VERSION)
             await passwords.prewarm()
             yield {
                 "db_pool": pool,

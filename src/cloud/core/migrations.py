@@ -25,6 +25,10 @@ FILE_NAME = re.compile(r"(?P<version>\d{3})_[a-z0-9_]+\.sql")
 # Arbitrary fixed key: every runner takes this PostgreSQL advisory lock, so two
 # deploys can never migrate at the same time.
 LOCK_KEY = 727_001
+# The newest migration this code was written for; the app refuses to start
+# on any other (check_schema_version). A test keeps it equal to the newest
+# file in migrations/, so a new migration cannot be forgotten here.
+SCHEMA_VERSION = 16
 
 CREATE_HISTORY = b"""
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -116,6 +120,28 @@ async def _pending(
             raise MigrationError(f"migration {name} was changed after it was applied")
         applied.add(version)
     return [m for m in migrations if m.version not in applied]
+
+
+async def check_schema_version(conn: AsyncConnection[TupleRow], expected: int) -> None:
+    """Refuse a database at any other version than `expected`.
+
+    Behind: code would meet tables or checks that are not there yet. Ahead:
+    older code would miss rules that the newer schema relies on.
+    """
+    cursor = await conn.execute("SELECT to_regclass('schema_migrations') IS NOT NULL")
+    row = await cursor.fetchone()
+    found = 0
+    if row is not None and row[0]:
+        cursor = await conn.execute(
+            "SELECT coalesce(max(id), 0) FROM schema_migrations"
+        )
+        latest = await cursor.fetchone()
+        found = 0 if latest is None else int(latest[0])
+    if found != expected:
+        raise MigrationError(
+            f"the database is at migration {found:03d}, this code needs"
+            f" {expected:03d}: run make migrate (with this code's migrations)"
+        )
 
 
 def main(directory: Path, environ: Mapping[str, str]) -> int:

@@ -13,7 +13,9 @@ from psycopg.rows import TupleRow
 from cloud.core.config import Secret
 from cloud.core.migrations import (
     LOCK_KEY,
+    SCHEMA_VERSION,
     MigrationError,
+    check_schema_version,
     discover,
     main,
     migrate,
@@ -273,3 +275,43 @@ def test_main_applies_migrations_and_reports_them(
     output = capsys.readouterr().out
     assert output.count("applied 001_create") == 1
     assert "up to date (1 migrations)" in output
+
+
+# --- the version the app was written for ------------------------------------------
+
+
+def test_the_schema_version_is_the_newest_migration() -> None:
+    # A new migration without raising SCHEMA_VERSION fails here, not in production.
+    newest = discover(Path(__file__).parents[2] / "migrations")[-1]
+
+    assert newest.version == SCHEMA_VERSION
+
+
+@pytest.mark.asyncio
+async def test_a_database_at_the_version_passes(conn: Conn, tmp_path: Path) -> None:
+    write(tmp_path, "001_a.sql", "CREATE TABLE a (id int)")
+    write(tmp_path, "002_b.sql", "CREATE TABLE b (id int)")
+    await migrate(conn, discover(tmp_path))
+
+    await check_schema_version(conn, 2)
+
+
+@pytest.mark.parametrize("expected", [3, 1])
+@pytest.mark.asyncio
+async def test_a_database_at_another_version_is_refused(
+    conn: Conn, tmp_path: Path, expected: int
+) -> None:
+    # Behind: run make migrate. Ahead: older code on a newer schema, which
+    # may no longer match what it checks; refused as well.
+    write(tmp_path, "001_a.sql", "CREATE TABLE a (id int)")
+    write(tmp_path, "002_b.sql", "CREATE TABLE b (id int)")
+    await migrate(conn, discover(tmp_path))
+
+    with pytest.raises(MigrationError, match="make migrate"):
+        await check_schema_version(conn, expected)
+
+
+@pytest.mark.asyncio
+async def test_a_database_never_migrated_is_refused(conn: Conn) -> None:
+    with pytest.raises(MigrationError, match="make migrate"):
+        await check_schema_version(conn, 1)

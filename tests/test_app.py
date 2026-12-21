@@ -6,6 +6,7 @@ from starlette.applications import Starlette
 from asgi_support import call
 from cloud.app import build_app, create_app
 from cloud.core.config import Environment, Secret
+from cloud.core.migrations import SCHEMA_VERSION, MigrationError
 from cloud.modules.identity.signing_keys import SigningKeyError
 from config_support import make_config, random_mfa_key, signing_keys_for_tests
 
@@ -70,8 +71,21 @@ async def test_the_app_does_not_start_without_a_signing_key(
 
 
 @pytest.mark.asyncio
-async def test_lifespan_opens_and_closes_the_pool(test_database_url: Secret) -> None:
-    config = make_config(test_database_url, environment=Environment.DEVELOPMENT)
+async def test_the_app_does_not_start_on_an_outdated_schema(
+    migrated_database: Secret, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # As if the code had a migration the database has not run yet.
+    monkeypatch.setattr("cloud.app.SCHEMA_VERSION", SCHEMA_VERSION + 1)
+    app = create_app(make_config(migrated_database))
+
+    with pytest.raises(MigrationError, match="make migrate"):
+        async with app.router.lifespan_context(app):
+            pass
+
+
+@pytest.mark.asyncio
+async def test_lifespan_opens_and_closes_the_pool(migrated_database: Secret) -> None:
+    config = make_config(migrated_database, environment=Environment.DEVELOPMENT)
     app = create_app(config)
 
     async with app.router.lifespan_context(app) as state:
