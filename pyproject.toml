@@ -6,9 +6,12 @@ requires-python = ">=3.14"
 dependencies = [
     "argon2-cffi>=25.1.0",
     "authlib>=1.9.12",
+    "boto3>=1.45.5",
     "cryptography>=51.0.1",
     "jinja2>=3.1.6",
     "joserfc>=1.8.0",
+    "markdown-it-py>=4.4.0",
+    "mdit-py-plugins>=0.8.0",
     "psycopg-pool>=3.3.4",
     "psycopg[binary]>=3.3.10",
     "pyotp>=2.12.5",
@@ -36,6 +39,13 @@ addopts = "--strict-markers --cov=src --cov-report=term-missing --cov-fail-under
 strict = true
 mypy_path = "src"
 files = ["src", "tests"]
+
+# boto3 ships without type information, and stubs would be one more
+# dependency. core/storage.py is the only place that uses it, and turns every
+# result into a plain type there.
+[[tool.mypy.overrides]]
+module = ["boto3", "boto3.*", "botocore", "botocore.*"]
+ignore_missing_imports = true
 
 [tool.ruff]
 target-version = "py314"

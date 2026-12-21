@@ -161,7 +161,9 @@ fieldset label {
   font-weight: var(--weight-regular);
 }
 
-button {
+/* .button: a link that looks like one, for "go to" rather than "do". */
+button,
+.button {
   display: inline-flex;
   align-items: center;
   gap: var(--space-sm);
@@ -173,14 +175,17 @@ button {
   border-radius: var(--radius-md);
   font-weight: var(--weight-medium);
   cursor: pointer;
+  text-decoration: none;
   transition: background-color var(--duration-fast) var(--easing);
 }
 
-button:hover {
+button:hover,
+.button:hover {
   background: var(--primary-hover);
 }
 
-button:active {
+button:active,
+.button:active {
   background: var(--primary-active);
 }
 

@@ -1,0 +1,16 @@
+{% extends "notes_layout.html" %}
+{% from "_components.html" import alert %}
+{% from "_icon.html" import icon %}
+{% from "_path.html" import path %}
+{% block title %}{{ note.title }}{% endblock %}
+{% block pane %}
+  {{ path(chain) }}
+  {% if saved %}{% call alert("success") %}Opgeslagen.{% endcall %}{% endif %}
+  <header class="page-header page-header-actions">
+    <h1>{{ note.title }}</h1>
+    <a class="button button-secondary" href="/notes/{{ note.id }}/edit">{{ icon("pencil") }}<span>Bewerken</span></a>
+  </header>
+  {#- Rendered on the server without raw HTML or unsafe links (markdown.py). -#}
+  <article class="markdown">{{ html }}</article>
+  <p class="item-meta">Gewijzigd {{ note.updated_at.strftime("%d-%m-%Y %H:%M") }}</p>
+{% endblock %}

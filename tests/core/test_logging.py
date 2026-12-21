@@ -142,6 +142,20 @@ def test_authlib_never_logs_its_debug_lines(
     assert "a warning" in caplog.text
 
 
+@pytest.mark.usefixtures("restore_logging")
+@pytest.mark.parametrize("name", ["botocore.endpoint", "s3transfer", "urllib3"])
+def test_the_storage_client_never_logs_its_debug_lines(
+    caplog: pytest.LogCaptureFixture, name: str
+) -> None:
+    # botocore logs request headers at DEBUG, the signature included.
+    configure_logging(debug=True)
+    caplog.set_level(logging.DEBUG)
+
+    logging.getLogger(name).debug("Authorization: AWS4-HMAC-SHA256 signature")
+
+    assert "signature" not in caplog.text
+
+
 # --- RequestLogMiddleware ---------------------------------------------------
 
 

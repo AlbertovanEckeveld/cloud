@@ -1,0 +1,45 @@
+{% extends "notes_layout.html" %}
+{% from "_components.html" import alert, back_link %}
+{% from "_path.html" import folder_select %}
+{% block title %}{{ "Nieuwe notitie" if note_id is none else "Bewerken: " ~ title }}{% endblock %}
+{% block pane %}
+  {% if note_id is none %}
+    {{ back_link("/notes", "Notities") }}
+  {% else %}
+    {{ back_link("/notes/" ~ note_id, "Terug naar de notitie") }}
+  {% endif %}
+  <header class="page-header">
+    <h1>{{ "Nieuwe notitie" if note_id is none else "Notitie bewerken" }}</h1>
+  </header>
+  {% if error %}{% call alert("error") %}{{ error }}{% endcall %}{% endif %}
+  {#- multipart: the text is sent as is, so a full note fits the request limit. -#}
+  <form method="post" enctype="multipart/form-data"
+        action="{{ '/notes' if note_id is none else '/notes/' ~ note_id }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% if revision is not none %}<input type="hidden" name="revision" value="{{ revision }}">{% endif %}
+    <p>
+      <label for="title">Titel</label>
+      <input id="title" name="title" value="{{ title }}" maxlength="{{ max_title }}"
+             required autocomplete="off">
+      <span class="hint">Eén regel, zonder [ ] # ^ | \ /.</span>
+    </p>
+    <p>{{ folder_select("folder_id", "folder_id", "Map", choices, folder_id) }}</p>
+    <p>
+      <label for="body">Tekst</label>
+      <textarea id="body" class="text-editor" name="body" rows="20" maxlength="{{ max_body }}">{{ body }}</textarea>
+      <span class="hint">Markdown, hooguit {{ max_body }} tekens.</span>
+    </p>
+    <p class="actions"><button type="submit">Opslaan</button></p>
+  </form>
+  {% if note_id is not none and revision is not none %}
+    <section class="card card-danger">
+      <h2 class="card-title">Verwijderen</h2>
+      <p>Een verwijderde notitie is weg; hij kan niet worden teruggezet.</p>
+      <form method="post" action="/notes/{{ note_id }}/delete">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="revision" value="{{ revision }}">
+        <button class="button-danger" type="submit">Notitie verwijderen</button>
+      </form>
+    </section>
+  {% endif %}
+{% endblock %}
