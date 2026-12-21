@@ -21,6 +21,7 @@ from cloud.modules.identity import (
     admin_client_routes,
     admin_routes,
     app_access_routes,
+    appearance_routes,
     organization_routes,
     passkeys,
     service,
@@ -502,6 +503,7 @@ routes: list[BaseRoute] = [
     *admin_routes.routes,
     *admin_client_routes.routes,
     *app_access_routes.routes,
+    *appearance_routes.routes,
     *organization_routes.routes,
     # Only this module's own files; StaticFiles refuses paths outside it.
     Mount(

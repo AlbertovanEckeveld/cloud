@@ -12,14 +12,14 @@ from starlette.datastructures import FormData
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import Response
-from starlette.templating import Jinja2Templates
 
+from cloud.core import ui
 from cloud.core.auth import CurrentUser
 from cloud.core.csrf import CSRF_FIELD, csrf_token, csrf_valid, set_csrf_cookie
 from cloud.core.db import Pool
 from cloud.modules.identity import service
 
-templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
+templates = ui.templates_for(Path(__file__).parent / "templates")
 
 MAX_USERNAME_INPUT = 100
 MAX_PASSWORD_INPUT = 1024

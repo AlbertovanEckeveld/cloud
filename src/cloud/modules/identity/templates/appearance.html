@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Weergave{% endblock %}
+{% block content %}
+  <h1>Weergave</h1>
+  <p><a href="/">Terug</a></p>
+  <form method="post" action="/account/appearance">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <fieldset>
+      <legend>Thema</legend>
+      {% for value, text in themes.items() %}
+        <label><input type="radio" name="theme" value="{{ value }}"
+          {%- if value == theme %} checked{% endif %}> {{ text }}</label>
+      {% endfor %}
+    </fieldset>
+    <p><small>"Systeem" volgt de instelling van je apparaat. De keuze geldt
+      voor deze browser.</small></p>
+    <button type="submit">Opslaan</button>
+  </form>
+{% endblock %}

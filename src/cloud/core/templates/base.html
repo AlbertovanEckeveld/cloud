@@ -1,9 +1,12 @@
 <!doctype html>
-<html lang="nl">
+<html lang="nl" data-theme="{{ theme }}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Cloud{% endblock %}</title>
+  <link rel="preload" href="/static/core/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/static/core/tokens.css">
+  <link rel="stylesheet" href="/static/core/base.css">
   {% block head %}{% endblock %}
 </head>
 <body>

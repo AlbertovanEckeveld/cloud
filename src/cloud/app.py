@@ -11,8 +11,10 @@ from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
-from starlette.routing import Route
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
 
+from cloud.core import ui
 from cloud.core.audit import purge_old_events
 from cloud.core.auth import AuthMiddleware, CurrentUser
 from cloud.core.config import Config, Secret, load_config
@@ -99,6 +101,8 @@ def create_app(config: Config) -> Starlette:
 
     routes = [
         Route("/healthz", healthz, methods=["GET"]),
+        # The shared look; StaticFiles refuses paths outside the folder.
+        Mount(ui.STATIC_PREFIX, app=StaticFiles(directory=ui.STATIC_DIR)),
         *identity_routes.routes,
         *oidc_routes.routes,
     ]
@@ -118,7 +122,7 @@ def create_app(config: Config) -> Starlette:
                 AuthMiddleware,
                 resolve=resolve_user,
                 setup_url=identity_routes.MFA_SETUP_URL,
-                setup_paths=identity_routes.MFA_SETUP_PATHS,
+                setup_paths=identity_routes.MFA_SETUP_PATHS | ui.ASSET_PATHS,
             ),
         ],
         exception_handlers={HTTPException: http_exception_handler},

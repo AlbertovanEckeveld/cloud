@@ -400,6 +400,9 @@ async def test_an_admin_can_meet_the_rule_with_a_passkey(
     await client.login(admin_name)
     # The setup page, its script and the passkey endpoints are all open.
     assert (await client.get("/static/identity/passkeys.js")).status == 200
+    # And the shared styling, or the setup page would be unstyled.
+    for asset in ("tokens.css", "base.css", "fonts/InterVariable.woff2"):
+        assert (await client.get(f"/static/core/{asset}")).status == 200
     token = await csrf_from(await client.get("/account/mfa"))
     options = await client.post(
         "/account/passkeys/options", {"csrf_token": token, "password": PASSWORD}
