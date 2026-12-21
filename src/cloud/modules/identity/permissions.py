@@ -29,6 +29,8 @@ class OrganizationPermission(StrEnum):
     MEMBERS_MANAGE = "members.manage"
     # The same for owners: only owners may touch owners.
     OWNERS_MANAGE = "owners.manage"
+    # Create and delete groups, and put members in them or take them out.
+    GROUPS_MANAGE = "groups.manage"
 
 
 PLATFORM_ADMIN_PERMISSIONS: frozenset[PlatformPermission] = frozenset(
@@ -41,10 +43,15 @@ ROLE_PERMISSIONS: Mapping[Role, frozenset[OrganizationPermission]] = {
             OrganizationPermission.MEMBERS_VIEW,
             OrganizationPermission.MEMBERS_MANAGE,
             OrganizationPermission.OWNERS_MANAGE,
+            OrganizationPermission.GROUPS_MANAGE,
         }
     ),
     Role.ADMIN: frozenset(
-        {OrganizationPermission.MEMBERS_VIEW, OrganizationPermission.MEMBERS_MANAGE}
+        {
+            OrganizationPermission.MEMBERS_VIEW,
+            OrganizationPermission.MEMBERS_MANAGE,
+            OrganizationPermission.GROUPS_MANAGE,
+        }
     ),
     Role.MEMBER: frozenset({OrganizationPermission.MEMBERS_VIEW}),
 }

@@ -16,6 +16,7 @@ ORGANIZATION_MATRIX: dict[OrganizationPermission, set[Role]] = {
     OrganizationPermission.MEMBERS_VIEW: {Role.OWNER, Role.ADMIN, Role.MEMBER},
     OrganizationPermission.MEMBERS_MANAGE: {Role.OWNER, Role.ADMIN},
     OrganizationPermission.OWNERS_MANAGE: {Role.OWNER},
+    OrganizationPermission.GROUPS_MANAGE: {Role.OWNER, Role.ADMIN},
 }
 PLATFORM_ADMIN_ONLY = {
     PlatformPermission.USERS_MANAGE,

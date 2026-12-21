@@ -27,6 +27,8 @@ from cloud.core.audit import AuditEvent, Outcome, record
 from cloud.core.config import Secret
 from cloud.modules.identity import passkeys, passwords, recovery, repo, totp
 from cloud.modules.identity.models import (
+    Group,
+    GroupWithMembers,
     Member,
     Membership,
     Organization,
@@ -1252,6 +1254,114 @@ async def remove_member(
         user_id,
         {"role": current.value},
     )
+
+
+# --- groups (organization owners and admins) -----------------------------------
+
+
+async def list_groups(
+    conn: Conn, actor_id: uuid.UUID, organization_id: uuid.UUID
+) -> list[GroupWithMembers]:
+    """Every member may see them, as they see the member list."""
+    actor_role = await _lock_and_get_actor_role(conn, actor_id, organization_id)
+    _authorize(actor_role, OrganizationPermission.MEMBERS_VIEW)
+    pairs = await repo.list_group_members(conn, organization_id)
+    return [
+        GroupWithMembers(
+            group=group,
+            members=tuple(member for gid, member in pairs if gid == group.id),
+        )
+        for group in await repo.list_groups(conn, organization_id)
+    ]
+
+
+async def create_group(
+    conn: Conn, actor_id: uuid.UUID, organization_id: uuid.UUID, name: str
+) -> Group:
+    actor_role = await _lock_and_get_actor_role(conn, actor_id, organization_id)
+    _authorize(actor_role, OrganizationPermission.GROUPS_MANAGE)
+    if not SLUG.fullmatch(name):
+        raise InvalidInputError(
+            "a group name is 2-40 lowercase letters, digits or hyphens"
+        )
+    group = Group(id=uuid.uuid7(), organization_id=organization_id, name=name)
+    async with _conflicts_as_errors(conn):
+        await repo.insert_group(conn, group)
+    await _audit(
+        conn, "identity.group_created", actor_id, "group", group.id, {"name": name}
+    )
+    return group
+
+
+async def delete_group(
+    conn: Conn, actor_id: uuid.UUID, organization_id: uuid.UUID, group_id: uuid.UUID
+) -> None:
+    actor_role = await _lock_and_get_actor_role(conn, actor_id, organization_id)
+    _authorize(actor_role, OrganizationPermission.GROUPS_MANAGE)
+    group = await _require_group(conn, organization_id, group_id)
+    await repo.delete_group(conn, organization_id, group.id)
+    await _audit(
+        conn,
+        "identity.group_deleted",
+        actor_id,
+        "group",
+        group.id,
+        {"name": group.name},
+    )
+
+
+async def add_group_member(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    group_id: uuid.UUID,
+    user_id: uuid.UUID,
+) -> None:
+    actor_role = await _lock_and_get_actor_role(conn, actor_id, organization_id)
+    _authorize(actor_role, OrganizationPermission.GROUPS_MANAGE)
+    group = await _require_group(conn, organization_id, group_id)
+    await _require_member(conn, organization_id, user_id)
+    async with _conflicts_as_errors(conn):
+        await repo.insert_group_membership(conn, organization_id, group.id, user_id)
+    await _audit(
+        conn,
+        "identity.group_member_added",
+        actor_id,
+        "user",
+        user_id,
+        {"group": str(group.id)},
+    )
+
+
+async def remove_group_member(
+    conn: Conn,
+    actor_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    group_id: uuid.UUID,
+    user_id: uuid.UUID,
+) -> None:
+    actor_role = await _lock_and_get_actor_role(conn, actor_id, organization_id)
+    _authorize(actor_role, OrganizationPermission.GROUPS_MANAGE)
+    group = await _require_group(conn, organization_id, group_id)
+    if not await repo.delete_group_membership(conn, organization_id, group.id, user_id):
+        raise InvalidInputError("user is not in the group")
+    await _audit(
+        conn,
+        "identity.group_member_removed",
+        actor_id,
+        "user",
+        user_id,
+        {"group": str(group.id)},
+    )
+
+
+async def _require_group(
+    conn: Conn, organization_id: uuid.UUID, group_id: uuid.UUID
+) -> Group:
+    group = await repo.get_group(conn, organization_id, group_id)
+    if group is None:
+        raise InvalidInputError("no such group in this organization")
+    return group
 
 
 # --- helpers ----------------------------------------------------------------

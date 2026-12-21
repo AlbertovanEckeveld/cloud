@@ -12,7 +12,7 @@ from admin_support import denied_events
 from asgi_support import Response
 from cloud.core.config import Secret
 from cloud.modules.identity import passwords, repo
-from cloud.modules.identity.models import Organization, Role
+from cloud.modules.identity.models import Group, Organization, Role
 from identity_support import seed_user
 from web_support import PASSWORD, Client, csrf_from
 
@@ -376,3 +376,153 @@ async def test_changing_to_an_unknown_role_is_refused(
     assert response.status == 400
     member = family.ids[family.member]
     assert await role_of(migrated_database, family.org_id, member) == "member"
+
+
+# --- groups --------------------------------------------------------------------------
+
+
+async def groups_of(url: Secret, org_id: uuid.UUID) -> dict[str, list[uuid.UUID]]:
+    async with await AsyncConnection.connect(url.reveal()) as conn:
+        groups = await repo.list_groups(conn, org_id)
+        pairs = await repo.list_group_members(conn, org_id)
+    return {
+        g.name: [member.user_id for gid, member in pairs if gid == g.id] for g in groups
+    }
+
+
+async def group_id(url: Secret, org_id: uuid.UUID, name: str) -> uuid.UUID:
+    async with await AsyncConnection.connect(url.reveal()) as conn:
+        [group] = [g for g in await repo.list_groups(conn, org_id) if g.name == name]
+    return group.id
+
+
+@pytest.mark.asyncio
+async def test_an_admin_creates_a_group_and_fills_it(
+    client: Client, family: Family, migrated_database: Secret
+) -> None:
+    token = await csrf_from(await page_as(client, family.admin, family.slug))
+    base = f"/organizations/{family.slug}/groups"
+
+    created = await client.post(base, {"csrf_token": token, "name": "kids"})
+    kids = await group_id(migrated_database, family.org_id, "kids")
+    member = family.ids[family.member]
+    added = await client.post(
+        f"{base}/{kids}/members", {"csrf_token": token, "user_id": str(member)}
+    )
+
+    assert (created.status, added.status) == (303, 303)
+    assert await groups_of(migrated_database, family.org_id) == {"kids": [member]}
+    page = await client.get(f"/organizations/{family.slug}")
+    assert b"<h3>kids</h3>" in page.body
+
+    removed = await client.post(
+        f"{base}/{kids}/members/{member}/remove", {"csrf_token": token}
+    )
+    deleted = await client.post(f"{base}/{kids}/delete", {"csrf_token": token})
+    assert (removed.status, deleted.status) == (303, 303)
+    assert await groups_of(migrated_database, family.org_id) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_member_sees_groups_but_cannot_manage_them(
+    client: Client, family: Family, migrated_database: Secret
+) -> None:
+    kids = uuid.uuid7()
+    async with await AsyncConnection.connect(migrated_database.reveal()) as conn:
+        await repo.insert_group(conn, Group(kids, family.org_id, "kids"))
+        await conn.commit()
+    member = family.ids[family.member]
+
+    page = await page_as(client, family.member, family.slug)
+    token = await csrf_from(page)
+    added = await client.post(
+        f"/organizations/{family.slug}/groups/{kids}/members",
+        {"csrf_token": token, "user_id": str(member)},
+    )
+
+    assert b"<h3>kids</h3>" in page.body
+    assert b"/groups/" not in page.body  # no forms
+    assert added.status == 403
+    assert await groups_of(migrated_database, family.org_id) == {"kids": []}
+    assert await denied_events(migrated_database, member) == [
+        "identity.group_member_added"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_outsider_cannot_be_put_in_a_group(
+    client: Client, family: Family, migrated_database: Secret
+) -> None:
+    token = await csrf_from(await page_as(client, family.owner, family.slug))
+    await client.post(
+        f"/organizations/{family.slug}/groups", {"csrf_token": token, "name": "kids"}
+    )
+    kids = await group_id(migrated_database, family.org_id, "kids")
+
+    response = await client.post(
+        f"/organizations/{family.slug}/groups/{kids}/members",
+        {"csrf_token": token, "user_id": str(family.ids[family.outsider])},
+    )
+
+    assert response.status == 400
+    assert "hoort niet bij deze organisatie" in response.body.decode()
+    assert await groups_of(migrated_database, family.org_id) == {"kids": []}
+
+
+@pytest.mark.parametrize("name", ["Kids", "x", "kids!", "a" * 101])
+@pytest.mark.asyncio
+async def test_a_bad_group_name_is_refused(
+    client: Client, family: Family, migrated_database: Secret, name: str
+) -> None:
+    token = await csrf_from(await page_as(client, family.owner, family.slug))
+
+    response = await client.post(
+        f"/organizations/{family.slug}/groups", {"csrf_token": token, "name": name}
+    )
+
+    assert response.status == 400
+    assert await groups_of(migrated_database, family.org_id) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_taken_group_name_is_a_conflict(client: Client, family: Family) -> None:
+    token = await csrf_from(await page_as(client, family.owner, family.slug))
+    url = f"/organizations/{family.slug}/groups"
+
+    await client.post(url, {"csrf_token": token, "name": "kids"})
+    response = await client.post(url, {"csrf_token": token, "name": "kids"})
+
+    assert response.status == 409
+
+
+@pytest.mark.asyncio
+async def test_a_broken_user_id_is_refused(
+    client: Client, family: Family, migrated_database: Secret
+) -> None:
+    token = await csrf_from(await page_as(client, family.owner, family.slug))
+    await client.post(
+        f"/organizations/{family.slug}/groups", {"csrf_token": token, "name": "kids"}
+    )
+    kids = await group_id(migrated_database, family.org_id, "kids")
+
+    response = await client.post(
+        f"/organizations/{family.slug}/groups/{kids}/members",
+        {"csrf_token": token, "user_id": "not-a-uuid"},
+    )
+
+    assert response.status == 400
+
+
+@pytest.mark.asyncio
+async def test_an_outsider_cannot_touch_the_groups(
+    client: Client, family: Family, migrated_database: Secret
+) -> None:
+    await client.login(family.outsider)
+    token = await csrf_from(await client.get("/account/mfa"))
+
+    response = await client.post(
+        f"/organizations/{family.slug}/groups", {"csrf_token": token, "name": "mine"}
+    )
+
+    assert response.status == 404  # as if the organization did not exist
+    assert await groups_of(migrated_database, family.org_id) == {}

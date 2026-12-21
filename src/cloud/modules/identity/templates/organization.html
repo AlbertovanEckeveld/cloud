@@ -52,4 +52,53 @@
       <button type="submit">Toevoegen</button>
     </form>
   {% endif %}
+  <h2>Groepen</h2>
+  {% for g in groups %}
+    <h3>{{ g.group.name }}</h3>
+    <ul>
+      {% for m in g.members %}
+        <li>
+          {{ m.display_name }} ({{ m.username }})
+          {% if can_manage_groups %}
+            <form method="post" action="/organizations/{{ organization.slug }}/groups/{{ g.group.id }}/members/{{ m.user_id }}/remove">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit">Uit de groep</button>
+            </form>
+          {% endif %}
+        </li>
+      {% else %}
+        <li>Nog geen leden.</li>
+      {% endfor %}
+    </ul>
+    {% if can_manage_groups %}
+      {% set in_group = g.members | map(attribute="user_id") | list %}
+      <form method="post" action="/organizations/{{ organization.slug }}/groups/{{ g.group.id }}/members">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label for="add-{{ g.group.id }}">Lid toevoegen</label>
+        <select id="add-{{ g.group.id }}" name="user_id" required>
+          {% for m in members if m.user_id not in in_group %}
+            <option value="{{ m.user_id }}">{{ m.display_name }} ({{ m.username }})</option>
+          {% endfor %}
+        </select>
+        <button type="submit">Toevoegen</button>
+      </form>
+      <form method="post" action="/organizations/{{ organization.slug }}/groups/{{ g.group.id }}/delete">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit">Groep verwijderen</button>
+      </form>
+    {% endif %}
+  {% else %}
+    <p>Er zijn nog geen groepen.</p>
+  {% endfor %}
+  {% if can_manage_groups %}
+    <h3>Nieuwe groep</h3>
+    <form method="post" action="/organizations/{{ organization.slug }}/groups">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <p>
+        <label for="group-name">Naam (a-z, 0-9 en '-', zoals proxmox-beheerders)</label>
+        <input id="group-name" name="name" autocomplete="off" maxlength="40" required>
+      </p>
+      <button type="submit">Aanmaken</button>
+    </form>
+  {% endif %}
 {% endblock %}

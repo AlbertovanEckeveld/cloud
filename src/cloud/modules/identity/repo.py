@@ -12,6 +12,7 @@ from cloud.modules.identity.models import (
     AppAccess,
     AuthorizationCode,
     ClientType,
+    Group,
     Member,
     Membership,
     NewAccessToken,
@@ -236,6 +237,102 @@ async def delete_membership(
         " WHERE organization_id = %s AND user_id = %s",
         [organization_id, user_id],
     )
+
+
+# --- groups ------------------------------------------------------------------------
+
+
+async def insert_group(conn: Conn, group: Group) -> None:
+    await conn.execute(
+        "INSERT INTO groups (id, organization_id, name, created_at, updated_at)"
+        " VALUES (%s, %s, %s, now(), now())",
+        [group.id, group.organization_id, group.name],
+    )
+
+
+async def get_group(
+    conn: Conn, organization_id: uuid.UUID, group_id: uuid.UUID
+) -> Group | None:
+    # The organization in the WHERE clause: a group id from elsewhere is unknown.
+    cursor = await conn.execute(
+        "SELECT id, organization_id, name FROM groups"
+        " WHERE organization_id = %s AND id = %s",
+        [organization_id, group_id],
+    )
+    row = await cursor.fetchone()
+    return (
+        None if row is None else Group(id=row[0], organization_id=row[1], name=row[2])
+    )
+
+
+async def delete_group(
+    conn: Conn, organization_id: uuid.UUID, group_id: uuid.UUID
+) -> None:
+    await conn.execute(
+        "DELETE FROM groups WHERE organization_id = %s AND id = %s",
+        [organization_id, group_id],
+    )
+
+
+async def list_groups(conn: Conn, organization_id: uuid.UUID) -> list[Group]:
+    cursor = await conn.execute(
+        "SELECT id, organization_id, name FROM groups"
+        " WHERE organization_id = %s ORDER BY name",
+        [organization_id],
+    )
+    return [Group(r[0], r[1], r[2]) for r in await cursor.fetchall()]
+
+
+async def list_group_members(
+    conn: Conn, organization_id: uuid.UUID
+) -> list[tuple[uuid.UUID, Member]]:
+    """Every (group id, member) pair of the organization."""
+    cursor = await conn.execute(
+        "SELECT g.group_id, u.id, u.username, u.display_name, m.role"
+        " FROM group_memberships g"
+        " JOIN organization_memberships m"
+        " ON m.organization_id = g.organization_id AND m.user_id = g.user_id"
+        " JOIN users u ON u.id = g.user_id"
+        " WHERE g.organization_id = %s ORDER BY u.username",
+        [organization_id],
+    )
+    return [
+        (r[0], Member(r[1], r[2], r[3], Role(r[4]))) for r in await cursor.fetchall()
+    ]
+
+
+async def insert_group_membership(
+    conn: Conn, organization_id: uuid.UUID, group_id: uuid.UUID, user_id: uuid.UUID
+) -> None:
+    await conn.execute(
+        "INSERT INTO group_memberships"
+        " (id, organization_id, group_id, user_id, created_at, updated_at)"
+        " VALUES (%s, %s, %s, %s, now(), now())",
+        [uuid.uuid7(), organization_id, group_id, user_id],
+    )
+
+
+async def delete_group_membership(
+    conn: Conn, organization_id: uuid.UUID, group_id: uuid.UUID, user_id: uuid.UUID
+) -> bool:
+    cursor = await conn.execute(
+        "DELETE FROM group_memberships"
+        " WHERE organization_id = %s AND group_id = %s AND user_id = %s",
+        [organization_id, group_id, user_id],
+    )
+    return cursor.rowcount > 0
+
+
+async def group_names(
+    conn: Conn, organization_id: uuid.UUID, user_id: uuid.UUID
+) -> list[str]:
+    """The names of the user's groups in this one organization."""
+    cursor = await conn.execute(
+        "SELECT g.name FROM group_memberships m JOIN groups g ON g.id = m.group_id"
+        " WHERE m.organization_id = %s AND m.user_id = %s ORDER BY g.name",
+        [organization_id, user_id],
+    )
+    return [r[0] for r in await cursor.fetchall()]
 
 
 async def insert_session(

@@ -68,6 +68,13 @@ class PasskeyCredential:
 
 
 @dataclass(frozen=True, slots=True)
+class Group:
+    id: uuid.UUID
+    organization_id: uuid.UUID
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
 class Member:
     """One member of an organization, as the member list shows them."""
 
@@ -187,3 +194,11 @@ class NewRefreshToken:
     user_id: uuid.UUID
     scope: str
     auth_time: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class GroupWithMembers:
+    """A group as the organization page shows it."""
+
+    group: Group
+    members: tuple[Member, ...]
