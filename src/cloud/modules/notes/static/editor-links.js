@@ -14,9 +14,10 @@ import {
   keymap,
 } from "./vendor/codemirror-view.js";
 
-// As the server reads a link (markdown.py): one line, no brackets.
-const LINK = /\[\[([^[\]|\n]{1,1000})(?:\|[^[\]\n]{0,1000})?\]\]/g;
-const TYPING = /\[\[[^[\]|\n]*$/;
+// As the server reads a link (links.py): one line, no brackets, and not
+// after "!", which makes it an attachment (editor-embeds.js).
+const LINK = /(?<!!)\[\[([^[\]|\n]{1,1000})(?:\|[^[\]\n]{0,1000})?\]\]/g;
+const TYPING = /(?<!!)\[\[[^[\]|\n]*$/;
 
 // What [[ offers: one source for the editor's single autocompletion, with
 // the one for #tags (a second autocompletion() would clash).

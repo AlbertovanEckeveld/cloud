@@ -978,6 +978,22 @@ span.wikilink-missing {
   cursor: help;
 }
 
+/* An ![[attachment]]: an image in place, never wider than the text. */
+.markdown img.embed {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-md);
+}
+
+/* No attachment of that name: as a missing note, but nothing to click. */
+.markdown .embed-missing {
+  color: var(--muted);
+  text-decoration: underline dashed;
+  text-underline-offset: 2px;
+  cursor: help;
+}
+
 /* A #tag: a link to the notes with it, set apart from the text around it. */
 .markdown .tag {
   padding: 0 var(--space-xs);
@@ -1012,6 +1028,33 @@ span.wikilink-missing {
 
 .backlinks li {
   padding: var(--space-xs) 0;
+}
+
+/* Attachments (N5): name, size, and a button to delete, on one line. */
+.attachments li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.attachments a {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.attachments a .icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.attachment-form {
+  display: grid;
+  gap: var(--space-xs);
+  margin-bottom: var(--space-md);
 }
 
 /* --- Outline: the headings of a note, beside it when there is room ---------------- */

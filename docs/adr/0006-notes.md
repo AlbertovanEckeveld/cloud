@@ -245,6 +245,56 @@ wordt nooit stil overschreven.
     favoriet wordt ook een tombstone. Audit: `notes.trash_emptied` (door
     de gebruiker) en `notes.trash_purged` (zonder actor, met de eigenaar
     als doel).
+- **Bijlagen** (N5a, migratie 027): een bestand hoort bij één notitie. Het
+  bestand is een object in de bucket `notes` onder het id van de rij
+  (ADR-0005); naam, type, grootte en sha256 staan in `note_attachments`,
+  gesynct zoals de notities (een tombstone bij verwijderen).
+  - Het type komt uit de eerste bytes (`notes/attachments.py`), nooit uit
+    de naam of uit wat de upload zegt. Alleen PNG, JPEG, GIF en WebP worden
+    getoond; al het andere (ook SVG en HTML) alleen als download, met
+    `application/octet-stream` en `Content-Disposition: attachment`.
+  - Elke response met een bestand krijgt een eigen CSP (`sandbox;
+    default-src 'none'`) bovenop die van de app, plus `nosniff` en
+    `no-store`. De naam staat percent-gecodeerd in de header (RFC 6266).
+  - Een naam wordt alleen getoond, nooit als pad gebruikt: alleen het deel
+    na de laatste `/` of `\`, zonder control- en formattekens (geen
+    right-to-left override), en `[ ] # ^ |` worden `-` (voor `![[naam]]`
+    in N5b). Bestaat hij al in de notitie, dan "naam (2).png".
+  - Limieten: 20 MB per bestand, 100 per notitie, 1 GB per gebruiker (met
+    de prullenbak meegeteld). De route begrenst de hele body (Starlette
+    `max_body_size` per route), zodat een groot bestand niet eens gelezen
+    wordt; de service controleert de rest, en na de upload nog eens met de
+    notitie vergrendeld.
+  - Volgorde: eerst het object, dan de rij. Mislukt de rij, dan wordt het
+    object meteen verwijderd. Bij verwijderen eerst de tombstone, dan het
+    object: zonder rij is het bestand onbereikbaar, ook als het verwijderen
+    van het object mislukt.
+  - Opruimen (N5c, migratie 028): `note_object_removals` is een wachtrij van
+    keys die weg mogen. Een upload zet zijn key erin vóór het object wordt
+    opgeslagen; de transactie die de rij maakt, haalt hem eruit. Triggers
+    zetten de key erin zodra een bijlage een tombstone wordt of echt
+    verdwijnt (cascade), dus ook bij leegmaken en opruimen van de
+    prullenbak. De dagelijkse job verwijdert keys ouder dan een uur (een
+    upload kan nog bezig zijn), hooguit 1000 per dag, en stopt bij een
+    storagefout. Neemt de job een key van een upload die nog loopt, dan
+    vindt die hem niet meer en mislukt netjes: nooit een rij zonder object.
+  - Toevoegen via het ⋯-menu van de notitie: met JS wordt een gekozen
+    bestand meteen verstuurd (de editor slaat eerst op), zonder JS met een
+    knop. De lijst staat onder de notitie; verwijderen vraagt eerst, in een
+    native popover, want er is (nog) geen prullenbak voor bestanden.
+  - Een bijlage van een notitie in de prullenbak is onzichtbaar, maar telt
+    mee. Audit: `notes.attachment_added`, `_read` (elke download, zoals
+    ADR-0005 vraagt) en `_deleted`, met alleen het id.
+- **`![[naam]]`** (N5b): een bijlage in de tekst, gezocht onder de bijlagen
+  van díe notitie (hoofdletters tellen niet). Een afbeelding wordt in de
+  leesweergave getoond (`<img class="embed">`, met `|tekst` als alt), een
+  ander bestand wordt een link, een onbekende naam toont als ontbrekend.
+  Een `[[link]]` met `!` ervoor is nooit een link naar een notitie: hij
+  telt niet als link en een hernoeming herschrijft hem niet.
+  - De editor toont alleen de naam (geen voorbeeld): zo haalt typen nooit
+    bestanden op, en elke weergave van een bestand is een `_read` in de
+    audit. Na `![[` een lijst van de bijlagen, uit de lijst onder de
+    notitie; Ctrl+klik of Alt+Enter opent er een in een nieuw tabblad.
 - **Links in de editor** (N3b, `static/notes/editor-links.js`):
   - na `[[` een lijst van je notities. De titel alleen als de server de
     notitie daarmee vindt, anders het pad; de lijst komt uit de boom op de

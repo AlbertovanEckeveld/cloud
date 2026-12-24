@@ -51,6 +51,10 @@ function start(nav) {
         body.append(name, one);
       }
     }
+    return send(url, body);
+  }
+
+  async function send(url, body) {
     const response = await fetch(url, {
       method: "POST",
       body,
@@ -69,6 +73,9 @@ function start(nav) {
     }
     if (response.status === 403) {
       throw new Problem("Je sessie is verlopen. Laad de pagina opnieuw.");
+    }
+    if (response.status === 413 && !answer.error) {
+      throw new Problem("Dit bestand is te groot."); // refused before it was read
     }
     throw new Problem(answer.error || "Dat lukte niet.");
   }
@@ -773,6 +780,26 @@ function start(nav) {
   });
 
   // --- buttons elsewhere on the page --------------------------------------
+
+  // A file for the open note (N5a): sent as soon as one is chosen, after the
+  // editor saved; an error is said here instead of on a bare error page.
+  const attach = document.querySelector("#note-menu form.attachment-form");
+  attach?.querySelector("input[type=file]").addEventListener("change", () => {
+    attach.requestSubmit();
+  });
+  attach?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    document.getElementById("note-menu").hidePopover();
+    act(async () => {
+      if (!(await saveEditor())) {
+        return;
+      }
+      say("Bezig met uploaden…");
+      const { name } = await send(attach.action, new FormData(attach));
+      sessionStorage.setItem(CARRIED, `"${name}" is toegevoegd.`);
+      location.reload(); // the list of attachments below the note
+    });
+  });
 
   // The note's own ⋯ menu on its page: the same delete, with its undo.
   const deleteForm = document.querySelector('#note-menu form[action$="/delete"]');

@@ -93,3 +93,16 @@ class TrashBatch:
     folders: int
     trashed_at: datetime
     expires_at: datetime  # when the daily clean-up empties it for good
+
+
+@dataclass(frozen=True, slots=True)
+class Attachment:
+    """A file of a note (N5); its content is an object under `id`."""
+
+    id: uuid.UUID
+    note_id: uuid.UUID
+    name: str
+    content_type: str  # found in its first bytes (attachments.py)
+    size: int
+    sha256: str  # hex; lets a client check what it synced (ADR-0002)
+    revision: int

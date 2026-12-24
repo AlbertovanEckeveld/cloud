@@ -45,3 +45,7 @@ class FolderConflictError(Exception):
     def __init__(self, current: Folder) -> None:
         super().__init__("the folder changed in the meantime")
         self.current = current
+
+
+class AttachmentTooLargeError(Exception):
+    """Larger than one file may be, or than one's room for attachments."""
