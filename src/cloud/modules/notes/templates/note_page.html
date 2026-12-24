@@ -79,6 +79,8 @@
       </form>
     </div>
   {% endif %}
+  {#- Always there: the editor fills it anew after a paste or a drop. -#}
+  <div id="attachments">
   {% if attachments %}
     <section class="backlinks attachments" aria-labelledby="attachments-heading">
       <h2 id="attachments-heading">Bijlagen ({{ attachments|length }})</h2>
@@ -107,6 +109,7 @@
       </ul>
     </section>
   {% endif %}
+  </div>
   {% if linked_from %}
     <section class="backlinks" aria-labelledby="backlinks-heading">
       <h2 id="backlinks-heading">Gelinkt vanuit ({{ linked_from|length }})</h2>

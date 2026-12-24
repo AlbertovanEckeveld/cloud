@@ -6,6 +6,10 @@
 //
 // The attachments come from the list under the note (note_page.html), read
 // again each time; their names are text, never parsed as HTML.
+//
+// A file pasted or dropped in the text (N5c-2) becomes an attachment, sent
+// as from the note's menu; then ![[name]] goes where it was put, with the
+// name the server gave it.
 
 import {
   Decoration,
@@ -98,6 +102,124 @@ function attachments() {
     });
   }
   return found;
+}
+
+// --- a file pasted or dropped ----------------------------------------------
+
+// `say(text, kind)`: what happens, in the page's status line.
+export function fileFeatures(say) {
+  const form = document.querySelector("#note-menu form.attachment-form");
+  if (!form) {
+    return [];
+  }
+  // Where each upload under way will put its ![[name]]: moved along with
+  // whatever is typed meanwhile.
+  const spots = new Set();
+
+  async function upload(view, files, pos) {
+    const spot = { pos };
+    spots.add(spot);
+    const names = [];
+    try {
+      // One at a time: the server checks the limits for each in turn.
+      for (const file of files) {
+        say(`"${file.name}" uploaden…`);
+        const answer = await send(form, file);
+        if (answer.error) {
+          say(answer.error, "error");
+          break;
+        }
+        names.push(answer.name);
+      }
+    } finally {
+      spots.delete(spot);
+    }
+    if (!names.length) {
+      return;
+    }
+    if (names.length === files.length) {
+      say(names.length === 1 ? `"${names[0]}" is toegevoegd.` : `${names.length} bestanden toegevoegd.`);
+    }
+    const text = names.map((name) => `![[${name}]]`).join("\n");
+    // The cursor follows only if it is still where the files were put.
+    const here = view.state.selection.main.empty && view.state.selection.main.head === spot.pos;
+    view.dispatch({
+      changes: { from: spot.pos, insert: text },
+      selection: here ? { anchor: spot.pos + text.length } : undefined,
+      userEvent: "input.paste",
+    });
+    await refreshList();
+  }
+
+  const files = (data) => [...(data?.files || [])];
+  return [
+    EditorView.updateListener.of((update) => {
+      if (update.docChanged) {
+        for (const spot of spots) {
+          spot.pos = update.changes.mapPos(spot.pos);
+        }
+      }
+    }),
+    EditorView.domEventHandlers({
+      paste(event, view) {
+        const pasted = files(event.clipboardData);
+        if (!pasted.length) {
+          return false; // text: pasted as usual
+        }
+        event.preventDefault();
+        upload(view, pasted, view.state.selection.main.head);
+        return true;
+      },
+      drop(event, view) {
+        const dropped = files(event.dataTransfer);
+        if (!dropped.length) {
+          return false;
+        }
+        // Never the browser's own: that would open the file instead.
+        event.preventDefault();
+        const at = view.posAtCoords({ x: event.clientX, y: event.clientY });
+        upload(view, dropped, at ?? view.state.selection.main.head);
+        return true;
+      },
+    }),
+  ];
+}
+
+async function send(form, file) {
+  const fields = new FormData(form); // with the CSRF token
+  fields.set("file", file, file.name);
+  const response = await fetch(form.action, {
+    method: "POST",
+    body: fields,
+    headers: { Accept: "application/json" },
+    credentials: "same-origin",
+  }).catch(() => null);
+  if (!response) {
+    return { error: "Geen verbinding. Probeer het opnieuw." };
+  }
+  const answer = await response.json().catch(() => ({}));
+  if (response.ok && typeof answer.name === "string") {
+    return answer;
+  }
+  if (response.status === 413) {
+    return { error: answer.error || "Dit bestand is te groot." };
+  }
+  return { error: answer.error || "Uploaden lukte niet; probeer het opnieuw." };
+}
+
+// The list under the note, as the server shows it now: what ![[ offers.
+async function refreshList() {
+  const response = await fetch(location.pathname, { credentials: "same-origin" })
+    .catch(() => null);
+  if (!response || !response.ok) {
+    return;
+  }
+  const page = new DOMParser().parseFromString(await response.text(), "text/html");
+  const fresh = page.getElementById("attachments");
+  const old = document.getElementById("attachments");
+  if (fresh && old) {
+    old.replaceChildren(...fresh.childNodes);
+  }
 }
 
 // --- an embed looks like a link -------------------------------------------

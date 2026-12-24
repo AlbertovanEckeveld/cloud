@@ -25,7 +25,7 @@ import {
 import { tags } from "./vendor/lezer-highlight.js";
 import { GFM, parser } from "./vendor/lezer-markdown.js";
 import { autocompletion } from "./vendor/codemirror-autocomplete.js";
-import { completeEmbed, embedFeatures } from "./editor-embeds.js";
+import { completeEmbed, embedFeatures, fileFeatures } from "./editor-embeds.js";
 import { linkCompletion, linkFeatures } from "./editor-links.js";
 import { outlineFeature } from "./editor-outline.js";
 import { completeTag, tagFeatures, tagsWritten } from "./editor-tags.js";
@@ -91,6 +91,10 @@ function start(form) {
         }),
         linkFeatures(followLink),
         embedFeatures(),
+        // In the page's status line: a save would soon overwrite it here.
+        fileFeatures((text, kind) =>
+          document.dispatchEvent(new CustomEvent("notes:say", { detail: { text, kind } })),
+        ),
         tagFeatures(leaveTo),
         outlineFeature(document.getElementById("outline")),
         syntaxHighlighting(markdownStyle()),

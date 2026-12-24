@@ -848,6 +848,10 @@ function start(nav) {
   // the tree takes their new revisions, so its next change is not refused.
   // The editor saved other tags: the "Tags" below counts again.
   document.addEventListener("notes:tagged", () => act(() => refresh(null)));
+  // What the editor has to say that is no saving (N5c-2: a file pasted).
+  document.addEventListener("notes:say", (event) => {
+    say(event.detail.text, event.detail.kind);
+  });
   document.addEventListener("notes:relinked", (event) => {
     act(() => refresh(null, event.detail.relinked));
   });
