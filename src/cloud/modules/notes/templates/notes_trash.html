@@ -1,0 +1,51 @@
+{% extends "notes_layout.html" %}
+{% from "_components.html" import empty %}
+{% from "_icon.html" import icon %}
+{% block title %}Prullenbak{% endblock %}
+{% block pane %}
+  <header class="page-header">
+    <h1>Prullenbak</h1>
+    <p class="page-intro">Wat je verwijdert, blijft hier {{ trash_days }} dagen staan. Daarna is het definitief weg.</p>
+  </header>
+  {% if batches %}
+    <section class="card">
+      <ul class="item-list">
+        {% for batch in batches %}
+          <li>
+            <span class="trash-item">{{ icon("folder" if batch.is_folder else "file-text") }}
+              <span>{{ batch.name }}
+                {%- if batch.notes or batch.folders %}
+                  <span class="item-meta">met
+                    {%- if batch.notes %} {{ batch.notes }} {{ "notitie" if batch.notes == 1 else "notities" }}{% endif %}
+                    {%- if batch.notes and batch.folders %} en{% endif %}
+                    {%- if batch.folders %} {{ batch.folders }} {{ "map" if batch.folders == 1 else "mappen" }}{% endif %}</span>
+                {%- endif %}</span></span>
+            <span class="item-meta">Verwijderd op {{ batch.trashed_at.strftime("%d-%m-%Y") }},
+              weg op {{ batch.expires_at.strftime("%d-%m-%Y") }}</span>
+            <form method="post" action="/notes/trash/{{ batch.id }}/restore">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="back" value="trash">
+              <button class="button-secondary" type="submit">Terugzetten</button>
+            </form>
+          </li>
+        {% endfor %}
+      </ul>
+      {% if more %}<p class="item-meta">Alleen de nieuwste {{ batches|length }} staan hier.</p>{% endif %}
+    </section>
+    <p class="actions">
+      <button class="button-danger" type="button" popovertarget="empty-trash">Prullenbak legen</button>
+    </p>
+    {#- A native popover asks first: no script needed, and the CSP stays. -#}
+    <div class="confirm-popover" id="empty-trash" popover>
+      <p>Alles in de prullenbak wordt definitief verwijderd. Dit kan niet ongedaan worden.</p>
+      <form class="actions" method="post" action="/notes/trash/empty">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="button-danger" type="submit">Definitief verwijderen</button>
+        <button class="button-secondary" type="button" popovertarget="empty-trash"
+                popovertargetaction="hide">Annuleren</button>
+      </form>
+    </div>
+  {% else %}
+    {% call empty() %}De prullenbak is leeg.{% endcall %}
+  {% endif %}
+{% endblock %}

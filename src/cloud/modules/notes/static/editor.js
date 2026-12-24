@@ -24,8 +24,11 @@ import {
 } from "./vendor/codemirror-language.js";
 import { tags } from "./vendor/lezer-highlight.js";
 import { GFM, parser } from "./vendor/lezer-markdown.js";
-import { linkFeatures } from "./editor-links.js";
+import { autocompletion } from "./vendor/codemirror-autocomplete.js";
+import { completeEmbed, embedFeatures } from "./editor-embeds.js";
+import { linkCompletion, linkFeatures } from "./editor-links.js";
 import { outlineFeature } from "./editor-outline.js";
+import { completeTag, tagFeatures, tagsWritten } from "./editor-tags.js";
 
 const SAVE_AFTER_MS = 1000; // after the last key: not a request per key
 const RETRY_AFTER_MS = 5000; // when the server could not be reached
@@ -49,6 +52,7 @@ function start(form) {
   // typing: a new title rewrites the links to this note elsewhere
   // (ADR-0006), and that should happen once, not for every letter.
   let keptTitle = title.value;
+  let savedTags = tagsWritten(textarea.value);
 
   const show = (text, kind = "") => {
     status.textContent = text; // textContent: never parsed as HTML
@@ -77,7 +81,17 @@ function start(form) {
           ...historyKeymap,
         ]),
         markdown,
-        linkFeatures(form.action.split("/").pop(), followLink),
+        autocompletion({
+          override: [
+            linkCompletion(form.action.split("/").pop()),
+            completeEmbed,
+            completeTag,
+          ],
+          icons: false, // a note, an attachment or a tag: an icon tells nothing
+        }),
+        linkFeatures(followLink),
+        embedFeatures(),
+        tagFeatures(leaveTo),
         outlineFeature(document.getElementById("outline")),
         syntaxHighlighting(markdownStyle()),
         theme(),
@@ -167,6 +181,7 @@ function start(form) {
     show("Opslaan…");
     const fields = new FormData(form);
     fields.set("title", keptTitle);
+    const sentTags = tagsWritten(String(fields.get("body")));
     let response;
     try {
       response = await fetch(form.action, {
@@ -187,6 +202,11 @@ function start(form) {
         field.value = String(answer.revision);
       }
       renameInTree(answer.title, answer.revision);
+      // Other tags: the "Tags" beside the tree counts again.
+      if (sentTags !== savedTags) {
+        savedTags = sentTags;
+        document.dispatchEvent(new CustomEvent("notes:tagged"));
+      }
       if (Array.isArray(answer.relinked) && answer.relinked.length) {
         document.dispatchEvent(
           new CustomEvent("notes:relinked", { detail: { relinked: answer.relinked } }),
@@ -402,7 +422,19 @@ function theme() {
       textDecoration: "underline",
       textUnderlineOffset: "2px",
     },
-    // The list after [[, in the theme's colours.
+    // ![[Attachments]]: Ctrl+click (Cmd+click) or Alt+Enter opens one.
+    ".cm-embed": {
+      color: "var(--primary)",
+      textDecoration: "underline dotted",
+      textUnderlineOffset: "2px",
+    },
+    // As in the reading view: set apart from the text around it.
+    ".cm-tag": {
+      borderRadius: "var(--radius-sm)",
+      background: "var(--primary-subtle)",
+      color: "var(--primary)",
+    },
+    // The list after [[ or #, in the theme's colours.
     ".cm-tooltip": {
       color: "var(--foreground)",
       backgroundColor: "var(--surface-elevated)",

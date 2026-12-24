@@ -24,7 +24,7 @@ wordt nooit stil overschreven.
     tonen, dus een betere renderer vraagt geen omzetting.
 - **Mappen** (N1a, migratie 022): een boom van `note_folders`, maximaal 10
   diep en 1.000 per gebruiker. Een map kan niet in zichzelf of in een map
-  daaronder. Alleen een lege map kan weg, tot er een prullenbak is.
+  daaronder. Een map gaat met alles erin naar de prullenbak (N4e).
   - Een foreign key op `(owner_id, parent_id)` en `(owner_id, folder_id)`:
     de database laat een map of notitie nooit naar de map van een ander
     wijzen.
@@ -64,9 +64,10 @@ wordt nooit stil overschreven.
   de huidige versie terug, zodat de gebruiker kan kiezen. Dat geldt ook
   voor verwijderen: anders zou een verwijdering een wijziging wegvagen die
   de gebruiker nooit heeft gezien.
-- **Verwijderen laat een tombstone achter.** De rij blijft bestaan zodat een
+- **Verwijderen zet in de prullenbak** (N4e). Pas als die geleegd wordt
+  (N4e-2) blijft er een tombstone over: de rij blijft bestaan zodat een
   offline client de verwijdering ook hoort, maar titel en tekst worden
-  meteen gewist.
+  gewist.
 - **De lijst staat op revisie**, zodat het laatst gewijzigde bovenaan staat.
   Een revisie stijgt bij elke wijziging, ook binnen één transactie, en
   `updated_at` doet dat niet.
@@ -87,8 +88,8 @@ wordt nooit stil overschreven.
   - een naam wijzigen ter plekke: dubbelklik op een map, of F2;
   - verplaatsen door te slepen, of via "Verplaatsen naar…" (voor
     toetsenbord en touch);
-  - Delete verwijdert; een notitie pas na een bevestiging, omdat er nog
-    geen prullenbak is.
+  - Delete zet in de prullenbak, zonder eerst te vragen: de melding
+    erna heeft "Ongedaan maken" (N4e).
   - De routes antwoorden in JSON, met dezelfde CSRF-controle. De boom
     stuurt de revisie mee die hij toont: is er intussen iets gewijzigd,
     dan gebeurt er niets (409).
@@ -155,6 +156,145 @@ wordt nooit stil overschreven.
     naar die kop; de editor opent op de kop uit het adres (`#kop-…`).
     De editor maakt ankers na zoals `markdown.py`: bij bijzondere tekens in
     een kop kan dat verschillen, en dan opent hij bovenaan.
+- **Snel naar een notitie** (N4b, `static/notes/switcher.js`): Ctrl+O of
+  Ctrl+K (Cmd op een Mac) opent op elke notitiepagina een venster dat een
+  notitie zoekt op titel en mappen. Elk getypt woord moet erin staan; een
+  titel die begint met wat je typt komt eerst. De notities komen uit de
+  boom op de pagina: geen extra verzoek, en het venster toont nooit meer
+  dan de pagina al toont. Enter opent de notitie, de editor slaat eerst
+  op. De laatste regel zoekt in de tekst, met de zoekfunctie die er al was
+  (`/notes?q=`).
+- **Tags** (N4c, `tags.py`): `#tag` in de tekst, aan het begin van een
+  woord. Een tag bestaat uit letters, cijfers, `_` en `-`, met `/` voor
+  een tag onder een tag, en bevat minstens één letter (`#123` is geen tag).
+  Een tag in code of in een kop telt niet. Net als links worden de tags
+  bij elke save opnieuw uit de tekst gelezen en afgeleid opgeslagen in
+  `note_tags` (migratie 024), in kleine letters en zonder sync: de tekst
+  is de bron. `#idee/later` wordt opgeslagen als `idee` en `idee/later`,
+  zodat `idee` hem ook vindt. Hooguit 100 per notitie, en de zijbalk toont
+  er hooguit 1000.
+  - In de leesweergave is een tag een link naar `/notes?tag=…`: je
+    notities met die tag, de laatst gewijzigde eerst. Een ongeldige tag in
+    het adres geeft 400.
+  - Onder de boom staat een sectie "Tags", met per tag het aantal
+    notities.
+  - Bestaande notities krijgen hun tags uit een benadering in SQL: die telt
+    ook tags in code en koppen. De eerstvolgende save maakt het exact.
+  - In de editor (N4c-2, `static/notes/editor-tags.js`) zijn tags
+    gekleurd. Na `#` en een letter krijg je je bestaande tags te zien (uit
+    de sectie "Tags"), en Ctrl+klik (Cmd+klik) of Alt+Enter opent de
+    tagpagina; de editor slaat eerst op. De editor volgt de regel van de
+    server zo goed mogelijk, met CodeMirrors eigen parse voor code, koppen
+    en links. Veranderen de tags bij een save, dan telt de sectie "Tags"
+    opnieuw. Er is één `autocompletion()` met twee bronnen, links en tags:
+    twee aparte zouden botsen op `override`.
+- **Favorieten** (N4d): notities bovenaan de zijbalk, in een eigen
+  volgorde. Ze staan in een eigen tabel, `note_favourites` (migratie 025),
+  en niet in een kolom op `notes`: een ster raakt dan de revisie van de
+  notitie niet, en een editor in een ander tabblad krijgt geen conflict.
+  - De tabel wordt gesynct zoals de notities (ADR-0002). Uitzetten maakt
+    een tombstone, en weer aanzetten haalt dezelfde rij terug, dus de
+    tabel groeit niet.
+  - Aan- en uitzetten gaat via het contextmenu (`POST
+    /notes/<id>/favourite`, `on=1` of `on=0`). Er is geen revisie nodig:
+    `on` en `off` noemen de eindtoestand, dus er gaat niets verloren.
+  - Een notitie in de prullenbak is geen favoriet, tot hij terugkomt. Er
+    kunnen hooguit 200 favorieten zijn.
+  - De volgorde wijzig je door te slepen, of met "Omhoog" en "Omlaag" in
+    het menu (voor een touchscreen en het toetsenbord). `POST
+    /notes/favourites/order` krijgt alle favorieten in de nieuwe volgorde
+    (`note_id`, herhaald). Een revisie is niet nodig: de server weigert
+    (409) als de lijst niet precies de favorieten van nu noemt, dus als er
+    intussen ergens een bij kwam of af ging. Twee tabbladen die alleen de
+    volgorde wijzigen: de laatste wint, en er gaat niets verloren.
+  - Alleen een favoriet die verschoven is krijgt een nieuwe positie, en
+    dus een nieuwe revisie voor de sync.
+- **De prullenbak** (N4e-1, migratie 026): verwijderen zet een notitie of
+  map in de prullenbak, met inhoud en al. `trashed_at` en `trash_batch`
+  op `notes` en `note_folders`.
+  - Een map gaat erin met alles erin, als één batch, en komt er ook zo
+    uit. Wat al eerder in de prullenbak lag houdt zijn eigen batch.
+  - Wat in de prullenbak ligt is verder nergens: niet in de boom, het
+    zoeken, de lijst, links, backlinks, tags, favorieten of de
+    autocomplete. Er kan niets in een map in de prullenbak. Links, tags en
+    de favoriet blijven bewaard, voor als hij terugkomt.
+  - Een titel of mapnaam in de prullenbak is weer vrij: de unieke indexen
+    gelden alleen buiten de prullenbak. Is de naam bij terugzetten bezet,
+    dan komt er " (teruggezet)" achter (en daarna " (teruggezet 2)"…),
+    binnen de maximale lengte.
+  - Terugzetten gaat naar de oude plek. Bestaat die map niet meer (of ligt
+    hij zelf in de prullenbak), of zou het intussen te diep worden, dan
+    naar boven.
+  - Wat in de prullenbak ligt telt mee voor de limieten (10.000 notities,
+    1.000 mappen), tot die geleegd is. Zo groeit de prullenbak niet zonder
+    eind, en lukt terugzetten altijd.
+  - Een delete antwoordt met de batch; `POST /notes/trash/<batch>/restore`
+    zet die terug. De boom laat na een delete "Ongedaan maken" zien, ook
+    na een delete vanuit het ⋯-menu van de notitie zelf.
+  - Audit: `notes.deleted`, `notes.folder_deleted` en `notes.restored`,
+    met alleen het id.
+  - De pagina "Prullenbak" (N4e-2, `/notes/trash`, met een link onder de
+    boom) toont elke batch als wat er bovenop lag, met wat erin zat, de
+    datum en wanneer hij weggaat. Terugzetten blijft op die pagina
+    (`back=trash`: alleen dat ene woord, nooit een URL uit het formulier,
+    dus geen open redirect).
+  - "Prullenbak legen" vraagt eerst, in een native popover (geen script,
+    de CSP blijft gelijk). Een dagelijkse taak (`purge_old_trash` in
+    `run_daily`) leegt wat er langer dan 30 dagen ligt. In beide gevallen
+    blijft een tombstone over: titel, tekst, links en tags gaan, een
+    favoriet wordt ook een tombstone. Audit: `notes.trash_emptied` (door
+    de gebruiker) en `notes.trash_purged` (zonder actor, met de eigenaar
+    als doel).
+- **Bijlagen** (N5a, migratie 027): een bestand hoort bij één notitie. Het
+  bestand is een object in de bucket `notes` onder het id van de rij
+  (ADR-0005); naam, type, grootte en sha256 staan in `note_attachments`,
+  gesynct zoals de notities (een tombstone bij verwijderen).
+  - Het type komt uit de eerste bytes (`notes/attachments.py`), nooit uit
+    de naam of uit wat de upload zegt. Alleen PNG, JPEG, GIF en WebP worden
+    getoond; al het andere (ook SVG en HTML) alleen als download, met
+    `application/octet-stream` en `Content-Disposition: attachment`.
+  - Elke response met een bestand krijgt een eigen CSP (`sandbox;
+    default-src 'none'`) bovenop die van de app, plus `nosniff` en
+    `no-store`. De naam staat percent-gecodeerd in de header (RFC 6266).
+  - Een naam wordt alleen getoond, nooit als pad gebruikt: alleen het deel
+    na de laatste `/` of `\`, zonder control- en formattekens (geen
+    right-to-left override), en `[ ] # ^ |` worden `-` (voor `![[naam]]`
+    in N5b). Bestaat hij al in de notitie, dan "naam (2).png".
+  - Limieten: 20 MB per bestand, 100 per notitie, 1 GB per gebruiker (met
+    de prullenbak meegeteld). De route begrenst de hele body (Starlette
+    `max_body_size` per route), zodat een groot bestand niet eens gelezen
+    wordt; de service controleert de rest, en na de upload nog eens met de
+    notitie vergrendeld.
+  - Volgorde: eerst het object, dan de rij. Mislukt de rij, dan wordt het
+    object meteen verwijderd. Bij verwijderen eerst de tombstone, dan het
+    object: zonder rij is het bestand onbereikbaar, ook als het verwijderen
+    van het object mislukt.
+  - Opruimen (N5c, migratie 028): `note_object_removals` is een wachtrij van
+    keys die weg mogen. Een upload zet zijn key erin vóór het object wordt
+    opgeslagen; de transactie die de rij maakt, haalt hem eruit. Triggers
+    zetten de key erin zodra een bijlage een tombstone wordt of echt
+    verdwijnt (cascade), dus ook bij leegmaken en opruimen van de
+    prullenbak. De dagelijkse job verwijdert keys ouder dan een uur (een
+    upload kan nog bezig zijn), hooguit 1000 per dag, en stopt bij een
+    storagefout. Neemt de job een key van een upload die nog loopt, dan
+    vindt die hem niet meer en mislukt netjes: nooit een rij zonder object.
+  - Toevoegen via het ⋯-menu van de notitie: met JS wordt een gekozen
+    bestand meteen verstuurd (de editor slaat eerst op), zonder JS met een
+    knop. De lijst staat onder de notitie; verwijderen vraagt eerst, in een
+    native popover, want er is (nog) geen prullenbak voor bestanden.
+  - Een bijlage van een notitie in de prullenbak is onzichtbaar, maar telt
+    mee. Audit: `notes.attachment_added`, `_read` (elke download, zoals
+    ADR-0005 vraagt) en `_deleted`, met alleen het id.
+- **`![[naam]]`** (N5b): een bijlage in de tekst, gezocht onder de bijlagen
+  van díe notitie (hoofdletters tellen niet). Een afbeelding wordt in de
+  leesweergave getoond (`<img class="embed">`, met `|tekst` als alt), een
+  ander bestand wordt een link, een onbekende naam toont als ontbrekend.
+  Een `[[link]]` met `!` ervoor is nooit een link naar een notitie: hij
+  telt niet als link en een hernoeming herschrijft hem niet.
+  - De editor toont alleen de naam (geen voorbeeld): zo haalt typen nooit
+    bestanden op, en elke weergave van een bestand is een `_read` in de
+    audit. Na `![[` een lijst van de bijlagen, uit de lijst onder de
+    notitie; Ctrl+klik of Alt+Enter opent er een in een nieuw tabblad.
 - **Links in de editor** (N3b, `static/notes/editor-links.js`):
   - na `[[` een lijst van je notities. De titel alleen als de server de
     notitie daarmee vindt, anders het pad; de lijst komt uit de boom op de
