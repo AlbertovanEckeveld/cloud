@@ -24,8 +24,9 @@ MAX_LINKS = 500  # a bound on what one save stores
 MAX_WRITTEN_LENGTH = 1000  # what is between [[ and ]], alias included
 
 # One line, without brackets; the alias (group 2) may be empty. Bounded, so
-# a long line of [[ is never searched far.
-WIKILINK = re.compile(r"\[\[([^\[\]|\n]{1,1000})(?:\|([^\[\]\n]{0,1000}))?\]\]")
+# a long line of [[ is never searched far. Not after "!": ![[name]] is an
+# attachment (N5b), never a link to a note.
+WIKILINK = re.compile(r"(?<!!)\[\[([^\[\]|\n]{1,1000})(?:\|([^\[\]\n]{0,1000}))?\]\]")
 # A heading (#Kop) or block (^blok) inside the note still names the note.
 _ANCHOR = re.compile(r"[#^]")
 # What no title or folder name can hold: such a link can name nothing.

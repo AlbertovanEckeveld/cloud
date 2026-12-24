@@ -24,6 +24,25 @@ async def checked_form(
     return form
 
 
+async def checked_upload(
+    request: Request, *, max_fields: int = 2, max_part_size: int = 4096
+) -> FormData:
+    """A multipart form with at most one file, if its CSRF token matches.
+
+    The route bounds the whole body (max_body_size): Starlette puts the file
+    on disk past 1 MiB, so without that bound it could fill the disk. Only
+    behind a login: an anonymous request never gets this far.
+    """
+    form = await request.form(
+        max_files=1, max_fields=max_fields, max_part_size=max_part_size
+    )
+    submitted = form.get(CSRF_FIELD)
+    if not isinstance(submitted, str) or not csrf_valid(request, submitted):
+        await form.close()
+        raise HTTPException(status_code=403)
+    return form
+
+
 def page(
     templates: Jinja2Templates,
     request: Request,

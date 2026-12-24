@@ -109,6 +109,41 @@ async def test_tree_items_carry_what_a_change_needs(
     assert b'<script type="module" src="/static/notes/tree.js"></script>' in page.body
 
 
+# --- the quick switcher (N4b) ---------------------------------------------------
+
+
+@pytest.mark.parametrize("page", ["/notes", "/notes?q=plan", "note", "folder"])
+async def test_every_notes_page_loads_the_switcher(
+    client: Client, username: str, page: str
+) -> None:
+    """Ctrl+O works wherever the tree is: it reads its notes from there."""
+    await client.login(username)
+    work = await new_folder(client, "Werk")
+    note = await new_note(client, "Plan", work)
+    address = {"note": f"/notes/{note}", "folder": f"/notes/folders/{work}"}
+
+    response = await client.get(address.get(page, page))
+
+    assert response.status == 200
+    script = b'<script type="module" src="/static/notes/switcher.js"></script>'
+    assert script in response.body
+
+
+async def test_the_switcher_is_served(client: Client) -> None:
+    response = await client.get("/static/notes/switcher.js")
+
+    assert response.status == 200
+    assert "javascript" in response.headers["content-type"]
+
+
+async def test_without_login_the_notes_pages_stay_closed(client: Client) -> None:
+    """The switcher has nothing to show: the tree is never sent."""
+    response = await client.get("/notes")
+
+    assert response.status in (302, 303)
+    assert b"switcher.js" not in response.body
+
+
 async def test_names_in_data_attributes_are_escaped(
     client: Client, username: str
 ) -> None:
@@ -236,7 +271,7 @@ async def test_a_note_is_deleted_from_the_tree(client: Client, username: str) ->
     )
 
     assert response.status == 200
-    assert json.loads(response.body) == {}
+    assert set(json.loads(response.body)) == {"trash"}  # for "Ongedaan maken"
     assert (await client.get(f"/notes/{note}")).status == 404
 
 

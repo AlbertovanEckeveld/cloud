@@ -21,21 +21,19 @@ from cloud.core.auth import current_user
 from cloud.modules.notes import screen, service
 from cloud.modules.notes.errors import (
     FolderConflictError,
-    FolderNotEmptyError,
     FolderNotFoundError,
     InvalidMoveError,
     InvalidNoteError,
     LimitReachedError,
     NameTakenError,
 )
-from cloud.modules.notes.models import Folder
+from cloud.modules.notes.models import Changed, Folder
 
 NAME_INVALID = (
     "Een mapnaam is verplicht: één regel, hooguit "
     f"{service.MAX_FOLDER_NAME_LENGTH} tekens, zonder [ ] # ^ | \\ /."
 )
 NAME_TAKEN = "Er staat al een map met deze naam op die plek."
-NOT_EMPTY = "Deze map is niet leeg. Verplaats of verwijder eerst wat erin staat."
 INVALID_MOVE = (
     "Een map kan niet in zichzelf of in een map daaronder, "
     f"en mappen gaan hooguit {service.MAX_FOLDER_DEPTH} diep."
@@ -48,12 +46,11 @@ type Refusal = (
     InvalidNoteError
     | NameTakenError
     | InvalidMoveError
-    | FolderNotEmptyError
     | LimitReachedError
     | FolderNotFoundError
 )
 type Change = Callable[
-    [service.Conn, uuid.UUID, uuid.UUID, FormData], Awaitable[Folder | None]
+    [service.Conn, uuid.UUID, uuid.UUID, FormData], Awaitable[Changed[Folder] | None]
 ]
 
 
@@ -105,7 +102,7 @@ async def create(request: Request) -> Response:
 async def rename(request: Request) -> Response:
     async def change(
         conn: service.Conn, owner: uuid.UUID, folder_id: uuid.UUID, form: FormData
-    ) -> Folder:
+    ) -> Changed[Folder]:
         return await service.rename_folder(
             conn,
             owner,
@@ -120,7 +117,7 @@ async def rename(request: Request) -> Response:
 async def move(request: Request) -> Response:
     async def change(
         conn: service.Conn, owner: uuid.UUID, folder_id: uuid.UUID, form: FormData
-    ) -> Folder:
+    ) -> Changed[Folder]:
         return await service.move_folder(
             conn,
             owner,
@@ -133,14 +130,24 @@ async def move(request: Request) -> Response:
 
 
 async def delete(request: Request) -> Response:
-    async def change(
-        conn: service.Conn, owner: uuid.UUID, folder_id: uuid.UUID, form: FormData
-    ) -> None:
-        await service.delete_folder(
-            conn, owner, folder_id, base_revision=screen.revision(form)
-        )
-
-    return await _change(request, change, max_fields=2)
+    """Into the trash with everything in it; the answer names the batch, for
+    "Ongedaan maken"."""
+    user = current_user(request)
+    if user is None:
+        return screen.to_login()
+    folder_id: uuid.UUID = request.path_params["folder_id"]
+    form = await web.checked_form(request, max_fields=2)
+    revision = screen.revision(form)
+    try:
+        async with screen.pool(request).connection() as conn:
+            batch = await service.delete_folder(
+                conn, user.id, folder_id, base_revision=revision
+            )
+    except FolderNotFoundError:
+        raise HTTPException(status_code=404) from None
+    except FolderConflictError:
+        return screen.json({"error": CHANGED}, 409)
+    return screen.json({"trash": str(batch)})
 
 
 # --- helpers -------------------------------------------------------------------
@@ -155,7 +162,7 @@ async def _change(request: Request, change: Change, *, max_fields: int) -> Respo
     form = await web.checked_form(request, max_fields=max_fields)
     try:
         async with screen.pool(request).connection() as conn:
-            folder = await change(conn, user.id, folder_id, form)
+            changed = await change(conn, user.id, folder_id, form)
     except FolderNotFoundError as missing:
         # Its own folder: not there. Otherwise the folder it was to go into.
         async with screen.pool(request).connection() as conn:
@@ -170,10 +177,13 @@ async def _change(request: Request, change: Change, *, max_fields: int) -> Respo
         InvalidNoteError,
         NameTakenError,
         InvalidMoveError,
-        FolderNotEmptyError,
     ) as refused:
         return screen.json({"error": _message(refused)}, 400)
-    return screen.json({} if folder is None else _answer(folder))
+    if changed is None:
+        return screen.json({})
+    # Other notes, rewritten: the page reloads one that is open.
+    relinked = [str(id_) for id_ in changed.relinked]
+    return screen.json({**_answer(changed.item), "relinked": relinked})
 
 
 def _answer(folder: Folder) -> dict[str, object]:
@@ -191,8 +201,6 @@ def _message(refused: Refusal) -> str:
             return NAME_TAKEN
         case InvalidMoveError():
             return INVALID_MOVE
-        case FolderNotEmptyError():
-            return NOT_EMPTY
         case LimitReachedError():
             return TOO_MANY
         case FolderNotFoundError():

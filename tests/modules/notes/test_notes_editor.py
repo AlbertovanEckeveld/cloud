@@ -208,7 +208,12 @@ async def test_a_copy_answers_with_its_address(client: Client, username: str) ->
 
 
 @pytest.mark.parametrize(
-    "path", ["/static/notes/editor.js", "/static/notes/vendor/codemirror-view.js"]
+    "path",
+    [
+        "/static/notes/editor.js",
+        "/static/notes/editor-tags.js",
+        "/static/notes/vendor/codemirror-view.js",
+    ],
 )
 async def test_the_editor_files_are_served(client: Client, path: str) -> None:
     response = await client.get(path)
