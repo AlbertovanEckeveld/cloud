@@ -19,6 +19,7 @@ from cloud.core import ui, web
 from cloud.core.auth import CurrentUser, current_user
 from cloud.modules.notes import links, markdown, screen, service, tags
 from cloud.modules.notes.errors import (
+    FavouritesChangedError,
     FolderNotFoundError,
     InvalidNoteError,
     LimitReachedError,
@@ -51,6 +52,9 @@ CHANGED = "Deze notitie is intussen gewijzigd, bijvoorbeeld in een ander tabblad
 NO_LINK = "Dit is geen link naar een notitie."
 TOO_MANY_FAVOURITES = (
     f"Je hebt het maximum van {service.MAX_FAVOURITES} favorieten bereikt."
+)
+FAVOURITES_CHANGED = (
+    "Je favorieten zijn intussen gewijzigd, bijvoorbeeld in een ander tabblad."
 )
 CONFLICT = (
     "Deze notitie is gewijzigd sinds je hem opende, bijvoorbeeld in een ander"
@@ -343,6 +347,37 @@ async def favourite(request: Request) -> Response:
     return RedirectResponse(f"/notes/{note_id}", status_code=303)
 
 
+async def order_favourites(request: Request) -> Response:
+    """The favourites in a new order (note_id, repeated), dragged above the
+    tree. Not a revision: the order names them all, so the server sees when
+    one was added or taken off elsewhere."""
+    user = current_user(request)
+    if user is None:
+        return screen.to_login()
+    # The token and at most one field per favourite; more is refused (400).
+    form = await web.checked_form(request, max_fields=service.MAX_FAVOURITES + 1)
+    note_ids = [_note_id(value) for value in form.getlist("note_id")]
+    if len(set(note_ids)) != len(note_ids):
+        raise HTTPException(status_code=400)
+    try:
+        async with screen.pool(request).connection() as conn:
+            await service.order_favourites(conn, user.id, note_ids)
+    except FavouritesChangedError:
+        return screen.json({"error": FAVOURITES_CHANGED}, 409)
+    if screen.wants_json(request):
+        return screen.json({"ordered": True})
+    return RedirectResponse("/notes", status_code=303)
+
+
+def _note_id(value: object) -> uuid.UUID:
+    if not isinstance(value, str) or len(value) != screen.UUID_LENGTH:
+        raise HTTPException(status_code=400)
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        raise HTTPException(status_code=400) from None
+
+
 async def follow_link(request: Request) -> Response:
     """Where a [[link]] in the editor goes (?to=what is between the [[ ]]).
 
@@ -594,6 +629,7 @@ routes: list[BaseRoute] = [
     Route("/notes/{note_id:uuid}/move", move, methods=["POST"]),
     Route("/notes/{note_id:uuid}/link", follow_link, methods=["GET"]),
     Route("/notes/{note_id:uuid}/favourite", favourite, methods=["POST"]),
+    Route("/notes/favourites/order", order_favourites, methods=["POST"]),
     # The editor and the CodeMirror it uses; StaticFiles refuses paths
     # outside the folder.
     Mount("/static/notes", app=StaticFiles(directory=STATIC_DIR)),

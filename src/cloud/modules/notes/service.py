@@ -8,7 +8,7 @@ never silently overwritten (ADR-0002).
 
 import re
 import uuid
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
@@ -19,6 +19,7 @@ from psycopg.rows import TupleRow
 from cloud.core.audit import AuditEvent, Outcome, record
 from cloud.modules.notes import links, markdown, repo, tags
 from cloud.modules.notes.errors import (
+    FavouritesChangedError,
     FolderConflictError,
     FolderNotEmptyError,
     FolderNotFoundError,
@@ -276,6 +277,23 @@ async def set_favourite(
             await repo.remove_favourite(conn, owner_id, note_id)
         event = "notes.favourite_added" if on else "notes.favourite_removed"
         await _audit(conn, event, owner_id, "note", note_id)
+
+
+async def order_favourites(
+    conn: Conn, owner_id: uuid.UUID, note_ids: Sequence[uuid.UUID]
+) -> None:
+    """One's favourites in a new order (dragged). The order must name exactly
+    the favourites there are: one added or taken off elsewhere in the
+    meantime is a conflict, never silently left out or put back."""
+    given = list(note_ids)
+    async with conn.transaction():
+        current = await repo.favourite_ids(conn, owner_id)
+        if len(given) != len(current) or set(given) != set(current):
+            raise FavouritesChangedError
+        if given == current:
+            return
+        await repo.order_favourites(conn, owner_id, given)
+        await _audit(conn, "notes.favourites_ordered", owner_id, "user", owner_id)
 
 
 async def backlinks(

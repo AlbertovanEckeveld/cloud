@@ -199,6 +199,15 @@ wordt nooit stil overschreven.
     `on` en `off` noemen de eindtoestand, dus er gaat niets verloren.
   - Een verwijderde notitie is geen favoriet meer. Er kunnen hooguit 200
     favorieten zijn.
+  - De volgorde wijzig je door te slepen, of met "Omhoog" en "Omlaag" in
+    het menu (voor een touchscreen en het toetsenbord). `POST
+    /notes/favourites/order` krijgt alle favorieten in de nieuwe volgorde
+    (`note_id`, herhaald). Een revisie is niet nodig: de server weigert
+    (409) als de lijst niet precies de favorieten van nu noemt, dus als er
+    intussen ergens een bij kwam of af ging. Twee tabbladen die alleen de
+    volgorde wijzigen: de laatste wint, en er gaat niets verloren.
+  - Alleen een favoriet die verschoven is krijgt een nieuwe positie, en
+    dus een nieuwe revisie voor de sync.
 - **Links in de editor** (N3b, `static/notes/editor-links.js`):
   - na `[[` een lijst van je notities. De titel alleen als de server de
     notitie daarmee vindt, anders het pad; de lijst komt uit de boom op de

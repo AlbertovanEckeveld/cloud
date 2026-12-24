@@ -1178,6 +1178,11 @@ span.wikilink-missing {
   background: var(--primary-subtle);
 }
 
+/* A favourite being dragged: it already stands where it would go. */
+.favourite-list > li.dragging {
+  opacity: 0.5;
+}
+
 /* --- Context menu: the right mouse button, Shift+F10 or ⋯ -------------------- */
 
 .context-menu {

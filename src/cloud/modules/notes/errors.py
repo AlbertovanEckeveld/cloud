@@ -31,6 +31,10 @@ class LimitReachedError(Exception):
     """The user has the maximum number of notes or folders."""
 
 
+class FavouritesChangedError(Exception):
+    """An order of favourites that are not (or no longer) exactly one's own."""
+
+
 class NoteConflictError(Exception):
     """The note changed since the revision the change started from."""
 

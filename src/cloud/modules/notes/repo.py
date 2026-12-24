@@ -259,6 +259,33 @@ async def favourites(conn: Conn, owner_id: uuid.UUID) -> list[NoteSummary]:
     return [_summary(r) for r in await cursor.fetchall()]
 
 
+async def favourite_ids(conn: Conn, owner_id: uuid.UUID) -> list[uuid.UUID]:
+    """The notes of one's live favourites in their order; locked until the
+    transaction ends, so an order checked against them is still right."""
+    cursor = await conn.execute(
+        "SELECT f.note_id FROM note_favourites AS f JOIN notes AS n"
+        " ON n.owner_id = f.owner_id AND n.id = f.note_id"
+        " WHERE f.owner_id = %s AND f.deleted_at IS NULL AND n.deleted_at IS NULL"
+        " ORDER BY f.position, f.id FOR UPDATE OF f",
+        [owner_id],
+    )
+    return [r[0] for r in await cursor.fetchall()]
+
+
+async def order_favourites(
+    conn: Conn, owner_id: uuid.UUID, note_ids: list[uuid.UUID]
+) -> None:
+    """Positions 0, 1, 2, ... in this order; only a row that moved changes,
+    so only it gets a new revision for the clients that sync."""
+    await conn.execute(
+        "UPDATE note_favourites AS f SET position = given.place - 1"
+        " FROM unnest(%s::uuid[]) WITH ORDINALITY AS given(note_id, place)"
+        " WHERE f.owner_id = %s AND f.note_id = given.note_id"
+        " AND f.deleted_at IS NULL AND f.position <> given.place - 1",
+        [note_ids, owner_id],
+    )
+
+
 async def is_favourite(conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID) -> bool:
     cursor = await conn.execute(
         "SELECT 1 FROM note_favourites"

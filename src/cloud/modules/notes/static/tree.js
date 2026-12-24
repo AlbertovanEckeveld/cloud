@@ -39,7 +39,10 @@ function start(nav) {
     const body = new FormData();
     body.set("csrf_token", csrf);
     for (const [name, value] of Object.entries(fields)) {
-      body.set(name, value);
+      // A list is the same field repeated, in its order.
+      for (const one of Array.isArray(value) ? value : [value]) {
+        body.append(name, one);
+      }
     }
     const response = await fetch(url, {
       method: "POST",
@@ -198,6 +201,46 @@ function start(nav) {
       await post(`/notes/${id}/favourite`, { on: on ? "1" : "0" });
       await refresh(null);
     });
+  }
+
+  // A new order (N4d-2). Refused (409): someone added or took off a
+  // favourite elsewhere; then the list as it is now, with why.
+  const favouriteIds = () =>
+    [...document.querySelectorAll("nav.favourites .favourite-item")].map(
+      (item) => item.dataset.id,
+    );
+
+  function putInOrder(ids) {
+    const list = document.querySelector("nav.favourites .favourite-list");
+    for (const id of ids) {
+      const item = list.querySelector(`[data-id="${CSS.escape(id)}"]`);
+      if (item) {
+        list.append(item.parentElement);
+      }
+    }
+  }
+
+  function orderFavourites(ids) {
+    act(async () => {
+      try {
+        await post("/notes/favourites/order", { note_id: ids });
+      } catch (error) {
+        if (!(error instanceof Problem)) {
+          throw error;
+        }
+        sessionStorage.setItem(CARRIED, error.message);
+        await refresh(null);
+      }
+    });
+  }
+
+  function stepFavourite(item, step) {
+    const ids = favouriteIds();
+    const from = ids.indexOf(item.dataset.id);
+    const to = from + step;
+    [ids[from], ids[to]] = [ids[to], ids[from]];
+    putInOrder(ids);
+    orderFavourites(ids);
   }
 
   function move(item, folderId) {
@@ -398,12 +441,17 @@ function start(nav) {
     const id = item.dataset.id;
     const on = starred(id);
     if (item.matches(".favourite-item")) {
+      // Without a mouse to drag with (a touch screen, the keyboard).
+      const ids = favouriteIds();
+      const place = ids.indexOf(id);
       return [
         ["Openen", "file-text", () => open(item)],
         ["Openen in nieuw tabblad", "external-link", () => open(item, true)],
         null,
+        place > 0 && ["Omhoog", "arrow-up", () => stepFavourite(item, -1)],
+        place < ids.length - 1 && ["Omlaag", "arrow-down", () => stepFavourite(item, 1)],
         ["Uit favorieten", "star", () => favourite(id, false)],
-      ];
+      ].filter((entry) => entry !== false);
     }
     return [
       ["Openen", "file-text", () => open(item)],
@@ -541,7 +589,7 @@ function start(nav) {
       event.preventDefault(); // typing a name, not opening the note
     }
   });
-  // The favourites above the tree: only their own ⋯ (not renamed, dragged).
+  // The favourites above the tree: their own ⋯ (they are not renamed).
   nav.parentElement.addEventListener("click", (event) => {
     const more = event.target.closest("nav.favourites .tree-more");
     if (more) {
@@ -644,6 +692,61 @@ function start(nav) {
     clearTimeout(openTimer);
   });
 
+  // --- dragging favourites into an order of one's own (N4d-2) -----------------
+
+  // Shown while dragging: the item moves between the others. Let go outside
+  // the list, or Escape, and it goes back to where it was.
+  const side = document.querySelector("nav.favourites");
+  const FAVOURITE_TYPE = "application/x-cloud-notes-favourite";
+  let draggedFavourite = null; // its <li>
+  let orderBefore = null;
+
+  side?.addEventListener("dragstart", (event) => {
+    const item = event.target.closest(".favourite-item");
+    if (!item) {
+      return;
+    }
+    draggedFavourite = item.parentElement;
+    orderBefore = favouriteIds();
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData(FAVOURITE_TYPE, item.dataset.id);
+    draggedFavourite.classList.add("dragging");
+  });
+  side?.addEventListener("dragover", (event) => {
+    if (!draggedFavourite) {
+      return;
+    }
+    event.preventDefault(); // anywhere in the list: also between items
+    event.dataTransfer.dropEffect = "move";
+    const over = event.target.closest(".favourite-list > li");
+    if (!over || over === draggedFavourite) {
+      return;
+    }
+    const box = over.getBoundingClientRect();
+    const below = event.clientY > box.top + box.height / 2;
+    over.parentElement.insertBefore(draggedFavourite, below ? over.nextSibling : over);
+  });
+  side?.addEventListener("drop", (event) => {
+    if (!draggedFavourite) {
+      return;
+    }
+    event.preventDefault();
+    const before = orderBefore;
+    orderBefore = null; // dropped: dragend keeps this order
+    const ids = favouriteIds();
+    if (ids.join() !== before.join()) {
+      orderFavourites(ids);
+    }
+  });
+  side?.addEventListener("dragend", () => {
+    if (orderBefore) {
+      putInOrder(orderBefore);
+    }
+    draggedFavourite?.classList.remove("dragging");
+    draggedFavourite = null;
+    orderBefore = null;
+  });
+
   // --- buttons elsewhere on the page --------------------------------------
 
   // Delegated: the tree's header is replaced after a change.
@@ -661,7 +764,7 @@ function start(nav) {
       add.hidden = false; // only with this script does it work
     }
     for (const item of document.querySelectorAll("nav.tree .tree-item, .favourite-item")) {
-      item.draggable = item.matches(".tree-item");
+      item.draggable = true; // a favourite only within its own list
       if (!item.querySelector(".tree-more")) {
         // For the pointer only: the keyboard has Shift+F10 and the menu key.
         const more = document.createElement("span");
