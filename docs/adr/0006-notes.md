@@ -302,6 +302,23 @@ wordt nooit stil overschreven.
     notitie (`#attachments`) wordt ververst zonder de pagina te herladen;
     meldingen gaan naar de statusregel van de pagina (`notes:say`), zodat
     een autosave ze niet meteen overschrijft. Geplakte tekst blijft tekst.
+- **Versies** (N6a, migratie 029): de tekst van een notitie zoals die was,
+  in `note_versions`, alleen op de server (niet gesynct).
+  - Een opslag die de tekst wijzigt, bewaart de tekst die hij vervangt,
+    hooguit één keer per tien minuten (de editor slaat elke seconde op).
+    Altijd een versie vóór een linkherschrijving (N3c) en vóór terugzetten,
+    zodat ook dat ongedaan kan. Een lege tekst wordt niet bewaard.
+  - Alleen de tekst: een titel verandert door hernoemen, en dat herschrijft
+    links elders. Terugzetten houdt dus de titel.
+  - Hooguit 100 per notitie, de nieuwste. In de prullenbak onzichtbaar; bij
+    definitief verwijderen gaan ze mee, want de tombstone houdt niets van
+    de tekst.
+  - `/notes/<id>/versions` (via "Versies" in het ⋯-menu): de lijst en het
+    verschil met de tekst van nu (stdlib `difflib`, als geëscapete tekst;
+    langer dan 2.000 regels wordt niet vergeleken). Terugzetten noemt de
+    revisie, zoals elke wijziging: is de notitie intussen gewijzigd, dan
+    gebeurt er niets. Geen script nodig. Audit: `notes.version_restored`,
+    met alleen het id; bekijken wordt niet gelogd, zoals lezen.
 - **Links in de editor** (N3b, `static/notes/editor-links.js`):
   - na `[[` een lijst van je notities. De titel alleen als de server de
     notitie daarmee vindt, anders het pad; de lijst komt uit de boom op de

@@ -38,6 +38,7 @@ from cloud.modules.identity.oidc import signing_keys
 from cloud.modules.notes import folder_routes as notes_folder_routes
 from cloud.modules.notes import routes as notes_routes
 from cloud.modules.notes import service as notes_service
+from cloud.modules.notes import version_routes as notes_version_routes
 
 # Forms here are small; anything larger is refused (413) before it is parsed.
 # Uploads get their own limit on their own routes (Route max_body_size).
@@ -140,6 +141,7 @@ def create_app(config: Config, storage: Storage) -> Starlette:
         *oidc_routes.routes,
         *notes_routes.routes,
         *notes_folder_routes.routes,
+        *notes_version_routes.routes,
     ]
     return Starlette(
         debug=config.debug,

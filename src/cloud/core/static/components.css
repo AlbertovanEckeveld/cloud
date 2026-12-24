@@ -1446,3 +1446,107 @@ span.wikilink-missing {
 .switcher-hint {
   margin: var(--space-sm) var(--space-sm) 0;
 }
+
+/* --- Versions of a note (N6a) --------------------------------------------- */
+
+.versions {
+  display: grid;
+  grid-template-columns: minmax(10rem, 14rem) minmax(0, 1fr);
+  gap: var(--space-xl);
+  align-items: start;
+}
+
+@media (max-width: 48rem) {
+  .versions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.version-list ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.version-list a {
+  display: block;
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  color: var(--foreground);
+  text-decoration: none;
+}
+
+.version-list a:hover {
+  background: var(--primary-subtle);
+}
+
+.version-list a[aria-current="page"] {
+  background: var(--primary-subtle);
+  color: var(--primary);
+  font-weight: var(--weight-semibold);
+}
+
+.version h2 {
+  margin-top: 0;
+}
+
+/* One line per line of text; marked, not only coloured (also a "-" / "+"). */
+.diff {
+  overflow-x: auto;
+  padding: var(--space-md);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.diff > * {
+  display: block;
+  min-height: 1.5em;
+  padding-left: var(--space-sm);
+  border-left: 3px solid transparent;
+}
+
+.diff del,
+.diff ins,
+.version del,
+.version ins {
+  text-decoration: none;
+}
+
+.diff del::before {
+  content: "- ";
+}
+
+.diff ins::before {
+  content: "+ ";
+}
+
+.diff span:not(.diff-gap)::before {
+  content: "  ";
+}
+
+.diff del,
+.version p del {
+  border-left-color: var(--danger);
+  color: var(--danger);
+}
+
+.diff ins,
+.version p ins {
+  border-left-color: var(--success);
+  color: var(--success);
+}
+
+.version p del,
+.version p ins {
+  padding: 0 var(--space-xs);
+  border-left: 3px solid;
+}
+
+.diff-gap {
+  color: var(--muted);
+}
