@@ -63,6 +63,39 @@ class Client:
         ]
         return await self._send("POST", path, body, headers)
 
+    async def post_file(
+        self,
+        path: str,
+        fields: Mapping[str, str],
+        file: tuple[str, str, bytes],
+        extra_headers: list[tuple[bytes, bytes]] | None = None,
+    ) -> Response:
+        """A multipart form with one file: (field name, file name, content)."""
+        boundary = secrets.token_hex(16).encode()
+        body = b""
+        for name, value in fields.items():
+            body += (
+                b"--" + boundary + b"\r\n"
+                b'Content-Disposition: form-data; name="' + name.encode() + b'"\r\n'
+                b"\r\n" + value.encode() + b"\r\n"
+            )
+        field_name, file_name, content = file
+        body += (
+            b"--" + boundary + b"\r\n"
+            b'Content-Disposition: form-data; name="' + field_name.encode() + b'";'
+            b' filename="' + file_name.encode() + b'"\r\n'
+            b"Content-Type: application/octet-stream\r\n"
+            b"\r\n" + content + b"\r\n"
+            b"--" + boundary + b"--\r\n"
+        )
+        headers = [
+            (b"content-type", b"multipart/form-data; boundary=" + boundary),
+            (b"content-length", str(len(body)).encode()),
+            (b"origin", ORIGIN),
+            *(extra_headers or []),
+        ]
+        return await self._send("POST", path, body, headers)
+
     async def _send(
         self, method: str, path: str, body: bytes, headers: list[tuple[bytes, bytes]]
     ) -> Response:

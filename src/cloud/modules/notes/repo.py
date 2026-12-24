@@ -5,12 +5,20 @@ even a service bug cannot reach someone else's note (defense in depth).
 """
 
 import uuid
+from datetime import timedelta
 from enum import StrEnum
 
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 
-from cloud.modules.notes.models import Folder, Note, NoteSummary, TagCount
+from cloud.modules.notes.models import (
+    Attachment,
+    Folder,
+    Note,
+    NoteSummary,
+    TagCount,
+    Trashed,
+)
 
 type Conn = AsyncConnection[TupleRow]
 
@@ -328,6 +336,70 @@ async def restore_folder(
     return None if row is None else _folder(row)
 
 
+async def trash_items(conn: Conn, owner_id: uuid.UUID) -> list[Trashed]:
+    """Everything of one's own in the trash, without text."""
+    cursor = await conn.execute(
+        "SELECT id, parent_id, name, trash_batch, trashed_at, true FROM note_folders"
+        " WHERE owner_id = %s AND deleted_at IS NULL AND trashed_at IS NOT NULL"
+        " UNION ALL"
+        " SELECT id, folder_id, title, trash_batch, trashed_at, false FROM notes"
+        " WHERE owner_id = %s AND deleted_at IS NULL AND trashed_at IS NOT NULL",
+        [owner_id, owner_id],
+    )
+    return [Trashed(*row) for row in await cursor.fetchall()]
+
+
+async def owners_with_trash(conn: Conn, older_than: timedelta) -> list[uuid.UUID]:
+    """Whose trash holds something put in longer ago than `older_than`."""
+    cursor = await conn.execute(
+        "SELECT owner_id FROM notes WHERE deleted_at IS NULL"
+        " AND trashed_at <= now() - %s"
+        " UNION SELECT owner_id FROM note_folders WHERE deleted_at IS NULL"
+        " AND trashed_at <= now() - %s",
+        [older_than, older_than],
+    )
+    return [r[0] for r in await cursor.fetchall()]
+
+
+async def purge_trash(conn: Conn, owner_id: uuid.UUID, older_than: timedelta) -> None:
+    """Gone for good: what one put in the trash longer ago than `older_than`
+    (zero: all of it) becomes a tombstone, for offline clients; its title,
+    text, links and tags go, and a favourite becomes a tombstone too."""
+    cursor = await conn.execute(
+        "UPDATE notes SET title = '', body = '', deleted_at = now(),"
+        " trashed_at = NULL, trash_batch = NULL"
+        " WHERE owner_id = %s AND deleted_at IS NULL AND trashed_at <= now() - %s"
+        " RETURNING id",
+        [owner_id, older_than],
+    )
+    gone = [r[0] for r in await cursor.fetchall()]
+    await conn.execute(
+        "UPDATE note_folders SET name = '', deleted_at = now(),"
+        " trashed_at = NULL, trash_batch = NULL"
+        " WHERE owner_id = %s AND deleted_at IS NULL AND trashed_at <= now() - %s",
+        [owner_id, older_than],
+    )
+    # Their attachments too: tombstones, and so queued for removal (028).
+    await conn.execute(
+        "UPDATE note_attachments SET name = '', deleted_at = now()"
+        " WHERE owner_id = %s AND note_id = ANY(%s) AND deleted_at IS NULL",
+        [owner_id, gone],
+    )
+    await conn.execute(
+        "DELETE FROM note_links WHERE owner_id = %s AND source_id = ANY(%s)",
+        [owner_id, gone],
+    )
+    await conn.execute(
+        "DELETE FROM note_tags WHERE owner_id = %s AND note_id = ANY(%s)",
+        [owner_id, gone],
+    )
+    await conn.execute(
+        "UPDATE note_favourites SET deleted_at = now()"
+        " WHERE owner_id = %s AND note_id = ANY(%s) AND deleted_at IS NULL",
+        [owner_id, gone],
+    )
+
+
 async def restore_batch(conn: Conn, owner_id: uuid.UUID, batch: uuid.UUID) -> None:
     """The rest of a batch: inside what came back, where it was."""
     await conn.execute(
@@ -611,3 +683,137 @@ async def trash_folders(
         " AND trashed_at IS NULL",
         [batch, owner_id, folder_ids],
     )
+
+
+# --- attachments -------------------------------------------------------------------
+
+
+def _attachment(row: TupleRow) -> Attachment:
+    return Attachment(*row)
+
+
+async def attachments(
+    conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID
+) -> list[Attachment]:
+    """A live note's attachments, by name: none of one in the trash."""
+    cursor = await conn.execute(
+        "SELECT a.id, a.note_id, a.name, a.content_type, a.size, a.sha256,"
+        " a.revision FROM note_attachments AS a JOIN notes AS n"
+        " ON n.owner_id = a.owner_id AND n.id = a.note_id"
+        " WHERE a.owner_id = %s AND a.note_id = %s AND a.deleted_at IS NULL"
+        " AND n.deleted_at IS NULL AND n.trashed_at IS NULL"
+        " ORDER BY lower(a.name), a.id",
+        [owner_id, note_id],
+    )
+    return [_attachment(r) for r in await cursor.fetchall()]
+
+
+async def get_attachment(
+    conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID, attachment_id: uuid.UUID
+) -> Attachment | None:
+    cursor = await conn.execute(
+        "SELECT a.id, a.note_id, a.name, a.content_type, a.size, a.sha256,"
+        " a.revision FROM note_attachments AS a JOIN notes AS n"
+        " ON n.owner_id = a.owner_id AND n.id = a.note_id"
+        " WHERE a.id = %s AND a.owner_id = %s AND a.note_id = %s"
+        " AND a.deleted_at IS NULL"
+        " AND n.deleted_at IS NULL AND n.trashed_at IS NULL",
+        [attachment_id, owner_id, note_id],
+    )
+    row = await cursor.fetchone()
+    return None if row is None else _attachment(row)
+
+
+async def count_attachments(conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID) -> int:
+    cursor = await conn.execute(
+        "SELECT count(*) FROM note_attachments"
+        " WHERE owner_id = %s AND note_id = %s AND deleted_at IS NULL",
+        [owner_id, note_id],
+    )
+    row = await cursor.fetchone()
+    return 0 if row is None else int(row[0])
+
+
+async def attachment_bytes(conn: Conn, owner_id: uuid.UUID) -> int:
+    """All one stores, with what is in the trash: like count_notes."""
+    cursor = await conn.execute(
+        "SELECT coalesce(sum(size), 0) FROM note_attachments"
+        " WHERE owner_id = %s AND deleted_at IS NULL",
+        [owner_id],
+    )
+    row = await cursor.fetchone()
+    return 0 if row is None else int(row[0])
+
+
+async def insert_attachment(
+    conn: Conn, owner_id: uuid.UUID, item: Attachment
+) -> Attachment:
+    # revision and the timestamps come from the sync trigger.
+    cursor = await conn.execute(
+        "INSERT INTO note_attachments AS a (id, owner_id, note_id, name,"
+        " content_type, size, sha256, created_at, updated_at)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, now(), now())"
+        " RETURNING a.id, a.note_id, a.name, a.content_type, a.size, a.sha256,"
+        " a.revision",
+        [
+            item.id,
+            owner_id,
+            item.note_id,
+            item.name,
+            item.content_type,
+            item.size,
+            item.sha256,
+        ],
+    )
+    row = await cursor.fetchone()
+    if row is None:
+        raise RuntimeError("INSERT ... RETURNING returned no row")
+    return _attachment(row)
+
+
+async def delete_attachment(
+    conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID, attachment_id: uuid.UUID
+) -> bool:
+    """A tombstone, for offline clients; the name goes with the file."""
+    cursor = await conn.execute(
+        "UPDATE note_attachments AS a SET name = '', deleted_at = now()"
+        " FROM notes AS n"
+        " WHERE a.id = %s AND a.owner_id = %s AND a.note_id = %s"
+        " AND a.deleted_at IS NULL AND n.owner_id = a.owner_id"
+        " AND n.id = a.note_id AND n.deleted_at IS NULL AND n.trashed_at IS NULL",
+        [attachment_id, owner_id, note_id],
+    )
+    return cursor.rowcount == 1
+
+
+# --- objects to remove (N5c) ------------------------------------------------------
+
+
+async def queue_removal(conn: Conn, key: uuid.UUID) -> None:
+    await conn.execute(
+        "INSERT INTO note_object_removals (id, created_at, updated_at)"
+        " VALUES (%s, now(), now()) ON CONFLICT (id) DO NOTHING",
+        [key],
+    )
+
+
+async def dequeue_removal(conn: Conn, key: uuid.UUID) -> bool:
+    """False if it was not queued (any more): the job may have taken it."""
+    cursor = await conn.execute(
+        "DELETE FROM note_object_removals WHERE id = %s RETURNING id", [key]
+    )
+    return await cursor.fetchone() is not None
+
+
+async def queued_removals(
+    conn: Conn, older_than: timedelta, limit: int
+) -> list[uuid.UUID]:
+    """The oldest keys, locked until the transaction ends: an upload that
+    takes its key back meanwhile waits, then finds it gone. SKIP LOCKED: two
+    jobs at once never take the same key."""
+    cursor = await conn.execute(
+        "SELECT id FROM note_object_removals WHERE created_at <= now() - %s"
+        " ORDER BY created_at LIMIT %s FOR UPDATE SKIP LOCKED",
+        [older_than, limit],
+    )
+    return [r[0] for r in await cursor.fetchall()]
