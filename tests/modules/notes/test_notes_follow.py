@@ -165,8 +165,11 @@ async def test_the_editor_loads_the_link_features(
     source = await new_note(client, "Bron")
 
     page = await client.get(f"/notes/{source}")
+    editor = await client.get("/static/notes/editor.js")
     script = await client.get("/static/notes/editor-links.js")
 
     assert b"/static/notes/editor.js" in page.body
     assert script.status == 200
-    assert b"./vendor/codemirror-autocomplete.js" in script.body
+    # One autocompletion for links and tags, in the editor (N4c-2).
+    assert b"./vendor/codemirror-autocomplete.js" in editor.body
+    assert b'from "./editor-links.js"' in editor.body

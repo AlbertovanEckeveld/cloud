@@ -179,6 +179,14 @@ wordt nooit stil overschreven.
     notities.
   - Bestaande notities krijgen hun tags uit een benadering in SQL: die telt
     ook tags in code en koppen. De eerstvolgende save maakt het exact.
+  - In de editor (N4c-2, `static/notes/editor-tags.js`) zijn tags
+    gekleurd. Na `#` en een letter krijg je je bestaande tags te zien (uit
+    de sectie "Tags"), en Ctrl+klik (Cmd+klik) of Alt+Enter opent de
+    tagpagina; de editor slaat eerst op. De editor volgt de regel van de
+    server zo goed mogelijk, met CodeMirrors eigen parse voor code, koppen
+    en links. Veranderen de tags bij een save, dan telt de sectie "Tags"
+    opnieuw. Er is één `autocompletion()` met twee bronnen, links en tags:
+    twee aparte zouden botsen op `override`.
 - **Links in de editor** (N3b, `static/notes/editor-links.js`):
   - na `[[` een lijst van je notities. De titel alleen als de server de
     notitie daarmee vindt, anders het pad; de lijst komt uit de boom op de

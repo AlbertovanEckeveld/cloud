@@ -646,6 +646,8 @@ function start(nav) {
 
   // The editor saved a new title, and links to it elsewhere were rewritten:
   // the tree takes their new revisions, so its next change is not refused.
+  // The editor saved other tags: the "Tags" below counts again.
+  document.addEventListener("notes:tagged", () => act(() => refresh(null)));
   document.addEventListener("notes:relinked", (event) => {
     act(() => refresh(null, event.detail.relinked));
   });
