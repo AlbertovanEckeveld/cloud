@@ -62,6 +62,7 @@ MAX_RELINKED = 1_000
 MAX_LINK_ROWS = 5_000
 # The tags the side shows: far more than a person keeps apart.
 MAX_TAGS_SHOWN = 1_000
+MAX_FAVOURITES = 200  # a list at the top of the tree, not a second tree
 
 # Control characters can hide text or act on a terminal that shows it.
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -253,7 +254,28 @@ async def delete_note(
             raise await _why_note_unchanged(conn, owner_id, note_id)
         await repo.replace_links(conn, owner_id, note_id, [])
         await repo.replace_tags(conn, owner_id, note_id, [])
+        await repo.remove_favourite(conn, owner_id, note_id)
         await _audit(conn, "notes.deleted", owner_id, "note", note_id)
+
+
+async def set_favourite(
+    conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID, *, on: bool
+) -> None:
+    """A favourite, or not; as it already is changes nothing. No revision is
+    asked for: on and off name the end state, so nothing is overwritten."""
+    async with conn.transaction():
+        if await repo.get_note(conn, owner_id, note_id) is None:
+            raise NoteNotFoundError
+        if on == await repo.is_favourite(conn, owner_id, note_id):
+            return
+        if on:
+            if await repo.count_favourites(conn, owner_id) >= MAX_FAVOURITES:
+                raise LimitReachedError
+            await repo.add_favourite(conn, owner_id, note_id)
+        else:
+            await repo.remove_favourite(conn, owner_id, note_id)
+        event = "notes.favourite_added" if on else "notes.favourite_removed"
+        await _audit(conn, event, owner_id, "note", note_id)
 
 
 async def backlinks(
@@ -392,13 +414,15 @@ async def tree(conn: Conn, owner_id: uuid.UUID) -> Tree:
     folders = await repo.all_folders(conn, owner_id)
     notes = await repo.all_notes(conn, owner_id)
     counts = await repo.tag_counts(conn, owner_id, limit=MAX_TAGS_SHOWN)
-    return build_tree(folders, notes, counts)
+    starred = await repo.favourites(conn, owner_id)
+    return build_tree(folders, notes, counts, starred)
 
 
 def build_tree(
     folders: list[Folder],
     notes: list[NoteSummary],
     counts: Iterable[TagCount] = (),
+    favourites: Iterable[NoteSummary] = (),
 ) -> Tree:
     children = _children(folders)
     notes_in: dict[uuid.UUID | None, list[NoteSummary]] = {}
@@ -416,6 +440,7 @@ def build_tree(
         folders=tuple(node(f) for f in children.get(None, [])),
         notes=tuple(notes_in.get(None, [])),
         tags=tuple(counts),
+        favourites=tuple(favourites),
     )
 
 

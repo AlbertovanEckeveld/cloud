@@ -61,8 +61,9 @@ class TagCount:
 @dataclass(frozen=True, slots=True)
 class Tree:
     """All of one user's folders and notes, sorted by name; and the tags in
-    them, which the side shows with the tree."""
+    them and the favourites, which the side shows with the tree."""
 
     folders: tuple[FolderNode, ...]
     notes: tuple[NoteSummary, ...]  # those at the top
     tags: tuple[TagCount, ...] = ()  # by tag
+    favourites: tuple[NoteSummary, ...] = ()  # in their own order

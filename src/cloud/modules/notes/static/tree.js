@@ -123,7 +123,8 @@ function start(nav) {
     const open = [...nav.querySelectorAll("details[open] > summary")].map(
       (summary) => summary.dataset.id,
     );
-    for (const selector of ["nav.tree", ".breadcrumb", ".tree-header", "nav.tag-section"]) {
+    const parts = ["nav.tree", ".breadcrumb", ".tree-header", "nav.tag-section", "nav.favourites"];
+    for (const selector of parts) {
       const fresh = page.querySelector(selector);
       const old = document.querySelector(selector);
       if (fresh && old) {
@@ -185,6 +186,17 @@ function start(nav) {
       } else {
         await refresh(id);
       }
+    });
+  }
+
+  // On or off: the server answers with how it is now (N4d).
+  const starred = (id) =>
+    document.querySelector(`nav.favourites [data-id="${CSS.escape(id)}"]`) !== null;
+
+  function favourite(id, on) {
+    act(async () => {
+      await post(`/notes/${id}/favourite`, { on: on ? "1" : "0" });
+      await refresh(null);
     });
   }
 
@@ -383,9 +395,20 @@ function start(nav) {
         ["Verwijderen", "trash", () => remove(item), "Del", "danger"],
       ];
     }
+    const id = item.dataset.id;
+    const on = starred(id);
+    if (item.matches(".favourite-item")) {
+      return [
+        ["Openen", "file-text", () => open(item)],
+        ["Openen in nieuw tabblad", "external-link", () => open(item, true)],
+        null,
+        ["Uit favorieten", "star", () => favourite(id, false)],
+      ];
+    }
     return [
       ["Openen", "file-text", () => open(item)],
       ["Openen in nieuw tabblad", "external-link", () => open(item, true)],
+      [on ? "Uit favorieten" : "Aan favorieten toevoegen", "star", () => favourite(id, !on)],
       null,
       ["Naam wijzigen", "pencil", () => rename(item), "F2"],
       ["Verplaatsen naar…", "folder-input", () => moveDialog(item)],
@@ -493,7 +516,7 @@ function start(nav) {
       return; // the browser's own menu, to paste a name and the like
     }
     event.preventDefault();
-    const item = itemOf(event.target);
+    const item = event.target.closest(".favourite-item") || itemOf(event.target);
     let { clientX: x, clientY: y } = event;
     if (x === 0 && y === 0) {
       // From the keyboard (Shift+F10, the menu key): under the item.
@@ -516,6 +539,15 @@ function start(nav) {
     }
     if (event.target.closest(".tree-input")) {
       event.preventDefault(); // typing a name, not opening the note
+    }
+  });
+  // The favourites above the tree: only their own ⋯ (not renamed, dragged).
+  nav.parentElement.addEventListener("click", (event) => {
+    const more = event.target.closest("nav.favourites .tree-more");
+    if (more) {
+      event.preventDefault();
+      const box = more.getBoundingClientRect();
+      showMenu(more.closest(".favourite-item"), box.left, box.bottom, more);
     }
   });
   nav.addEventListener("dblclick", (event) => {
@@ -628,8 +660,8 @@ function start(nav) {
     for (const add of document.querySelectorAll("[data-action=new-folder]")) {
       add.hidden = false; // only with this script does it work
     }
-    for (const item of nav.querySelectorAll(".tree-item")) {
-      item.draggable = true;
+    for (const item of document.querySelectorAll("nav.tree .tree-item, .favourite-item")) {
+      item.draggable = item.matches(".tree-item");
       if (!item.querySelector(".tree-more")) {
         // For the pointer only: the keyboard has Shift+F10 and the menu key.
         const more = document.createElement("span");

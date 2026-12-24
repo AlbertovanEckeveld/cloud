@@ -560,7 +560,7 @@ fieldset label input {
 
 /* --- Tags below the tree, with how many notes have each (N4c) ------------------ */
 
-.tag-heading {
+.side-heading {
   margin: 0 0 var(--space-xs);
   padding: 0 var(--space-sm);
   color: var(--muted);
@@ -569,10 +569,52 @@ fieldset label input {
   text-transform: uppercase;
 }
 
-.tag-list {
+.tag-list,
+.favourite-list {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+/* --- Favourites above the tree, in an order of one's own (N4d) ---------------- */
+
+.favourite-list {
+  margin-bottom: var(--space-md);
+}
+
+.favourite-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  color: var(--foreground);
+  font-size: var(--text-secondary);
+  text-decoration: none;
+}
+
+.favourite-item .tree-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.favourite-item > .icon {
+  width: 16px;
+  height: 16px;
+  color: var(--warning);
+}
+
+.favourite-item:hover {
+  background: var(--surface-secondary);
+}
+
+.favourite-item[aria-current="page"] {
+  background: var(--primary-subtle);
+  color: var(--primary);
+  font-weight: var(--weight-medium);
 }
 
 .tag-item {
@@ -1092,7 +1134,9 @@ span.wikilink-missing {
 }
 
 .tree-item:hover .tree-more,
-.tree-item:focus-visible .tree-more {
+.tree-item:focus-visible .tree-more,
+.favourite-item:hover .tree-more,
+.favourite-item:focus-visible .tree-more {
   opacity: 1;
 }
 

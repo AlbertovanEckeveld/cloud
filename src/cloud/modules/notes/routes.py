@@ -49,6 +49,9 @@ FOLDER_GONE = "Die map bestaat niet (meer). Kies een andere."
 TOO_MANY = f"Je hebt het maximum van {service.MAX_NOTES} notities bereikt."
 CHANGED = "Deze notitie is intussen gewijzigd, bijvoorbeeld in een ander tabblad."
 NO_LINK = "Dit is geen link naar een notitie."
+TOO_MANY_FAVOURITES = (
+    f"Je hebt het maximum van {service.MAX_FAVOURITES} favorieten bereikt."
+)
 CONFLICT = (
     "Deze notitie is gewijzigd sinds je hem opende, bijvoorbeeld in een ander"
     " tabblad. Jouw versie is niet opgeslagen."
@@ -318,6 +321,28 @@ async def move(request: Request) -> Response:
     return await _tree_change(request, change)
 
 
+async def favourite(request: Request) -> Response:
+    """A favourite or not (on=1 or on=0): from the tree's menu."""
+    user = current_user(request)
+    if user is None:
+        return screen.to_login()
+    note_id: uuid.UUID = request.path_params["note_id"]
+    form = await web.checked_form(request, max_fields=2)
+    on = screen.text(form, "on")
+    if on not in ("0", "1"):
+        raise HTTPException(status_code=400)
+    try:
+        async with screen.pool(request).connection() as conn:
+            await service.set_favourite(conn, user.id, note_id, on=on == "1")
+    except NoteNotFoundError:
+        raise HTTPException(status_code=404) from None
+    except LimitReachedError:
+        return screen.json({"error": TOO_MANY_FAVOURITES}, 400)
+    if screen.wants_json(request):
+        return screen.json({"favourite": on == "1"})
+    return RedirectResponse(f"/notes/{note_id}", status_code=303)
+
+
 async def follow_link(request: Request) -> Response:
     """Where a [[link]] in the editor goes (?to=what is between the [[ ]]).
 
@@ -568,6 +593,7 @@ routes: list[BaseRoute] = [
     Route("/notes/{note_id:uuid}/rename", rename, methods=["POST"]),
     Route("/notes/{note_id:uuid}/move", move, methods=["POST"]),
     Route("/notes/{note_id:uuid}/link", follow_link, methods=["GET"]),
+    Route("/notes/{note_id:uuid}/favourite", favourite, methods=["POST"]),
     # The editor and the CodeMirror it uses; StaticFiles refuses paths
     # outside the folder.
     Mount("/static/notes", app=StaticFiles(directory=STATIC_DIR)),

@@ -243,6 +243,66 @@ async def delete_note(
     return cursor.rowcount == 1
 
 
+# --- favourites ------------------------------------------------------------------
+
+
+async def favourites(conn: Conn, owner_id: uuid.UUID) -> list[NoteSummary]:
+    """One's live favourite notes, in their order."""
+    cursor = await conn.execute(
+        "SELECT n.id, n.folder_id, n.title, n.revision, n.updated_at"
+        " FROM note_favourites AS f JOIN notes AS n"
+        " ON n.owner_id = f.owner_id AND n.id = f.note_id"
+        " WHERE f.owner_id = %s AND f.deleted_at IS NULL AND n.deleted_at IS NULL"
+        " ORDER BY f.position, f.id",
+        [owner_id],
+    )
+    return [_summary(r) for r in await cursor.fetchall()]
+
+
+async def is_favourite(conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID) -> bool:
+    cursor = await conn.execute(
+        "SELECT 1 FROM note_favourites"
+        " WHERE owner_id = %s AND note_id = %s AND deleted_at IS NULL",
+        [owner_id, note_id],
+    )
+    return await cursor.fetchone() is not None
+
+
+async def count_favourites(conn: Conn, owner_id: uuid.UUID) -> int:
+    cursor = await conn.execute(
+        "SELECT count(*) FROM note_favourites"
+        " WHERE owner_id = %s AND deleted_at IS NULL",
+        [owner_id],
+    )
+    row = await cursor.fetchone()
+    return 0 if row is None else int(row[0])
+
+
+async def add_favourite(conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID) -> None:
+    """At the end; a tombstone of the same note comes back to life."""
+    # revision and the timestamps come from the sync trigger.
+    await conn.execute(
+        "INSERT INTO note_favourites (id, owner_id, note_id, position, created_at,"
+        " updated_at) VALUES (%s, %s, %s, (SELECT coalesce(max(position) + 1, 0)"
+        " FROM note_favourites WHERE owner_id = %s AND deleted_at IS NULL),"
+        " now(), now())"
+        " ON CONFLICT (owner_id, note_id) DO UPDATE"
+        " SET deleted_at = NULL, position = EXCLUDED.position"
+        " WHERE note_favourites.deleted_at IS NOT NULL",
+        [uuid.uuid7(), owner_id, note_id, owner_id],
+    )
+
+
+async def remove_favourite(conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID) -> bool:
+    """A tombstone, for clients that were offline; False if it was none."""
+    cursor = await conn.execute(
+        "UPDATE note_favourites SET deleted_at = now()"
+        " WHERE owner_id = %s AND note_id = %s AND deleted_at IS NULL",
+        [owner_id, note_id],
+    )
+    return cursor.rowcount == 1
+
+
 # --- links -----------------------------------------------------------------------
 
 

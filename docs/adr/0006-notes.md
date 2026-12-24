@@ -187,6 +187,18 @@ wordt nooit stil overschreven.
     en links. Veranderen de tags bij een save, dan telt de sectie "Tags"
     opnieuw. Er is één `autocompletion()` met twee bronnen, links en tags:
     twee aparte zouden botsen op `override`.
+- **Favorieten** (N4d): notities bovenaan de zijbalk, in een eigen
+  volgorde. Ze staan in een eigen tabel, `note_favourites` (migratie 025),
+  en niet in een kolom op `notes`: een ster raakt dan de revisie van de
+  notitie niet, en een editor in een ander tabblad krijgt geen conflict.
+  - De tabel wordt gesynct zoals de notities (ADR-0002). Uitzetten maakt
+    een tombstone, en weer aanzetten haalt dezelfde rij terug, dus de
+    tabel groeit niet.
+  - Aan- en uitzetten gaat via het contextmenu (`POST
+    /notes/<id>/favourite`, `on=1` of `on=0`). Er is geen revisie nodig:
+    `on` en `off` noemen de eindtoestand, dus er gaat niets verloren.
+  - Een verwijderde notitie is geen favoriet meer. Er kunnen hooguit 200
+    favorieten zijn.
 - **Links in de editor** (N3b, `static/notes/editor-links.js`):
   - na `[[` een lijst van je notities. De titel alleen als de server de
     notitie daarmee vindt, anders het pad; de lijst komt uit de boom op de
