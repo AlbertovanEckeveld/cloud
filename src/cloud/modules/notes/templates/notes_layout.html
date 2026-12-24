@@ -40,6 +40,20 @@
           <p class="item-meta tree-empty">Nog niets. Klik met de rechtermuisknop voor een nieuwe notitie of map.</p>
         {% endif %}
       </nav>
+      {#- Always there, so tree.js can swap in what a change made of it. -#}
+      <nav class="tag-section" aria-label="Tags">
+        {% if tree.tags %}
+          <h2 class="tag-heading">Tags</h2>
+          <ul class="tag-list">
+            {% for item in tree.tags %}
+              <li><a class="tag-item" href="/notes?{{ {"tag": item.tag}|urlencode }}"
+                     {%- if item.tag == tag %} aria-current="page"{% endif %}>
+                <span class="tag-name">#{{ item.tag }}</span>
+                <span class="tag-count">{{ item.notes }}</span></a></li>
+            {% endfor %}
+          </ul>
+        {% endif %}
+      </nav>
       <p class="tree-status" id="tree-status" role="status"></p>
     </aside>
   </div>

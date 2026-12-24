@@ -163,6 +163,22 @@ wordt nooit stil overschreven.
   dan de pagina al toont. Enter opent de notitie, de editor slaat eerst
   op. De laatste regel zoekt in de tekst, met de zoekfunctie die er al was
   (`/notes?q=`).
+- **Tags** (N4c, `tags.py`): `#tag` in de tekst, aan het begin van een
+  woord. Een tag bestaat uit letters, cijfers, `_` en `-`, met `/` voor
+  een tag onder een tag, en bevat minstens één letter (`#123` is geen tag).
+  Een tag in code of in een kop telt niet. Net als links worden de tags
+  bij elke save opnieuw uit de tekst gelezen en afgeleid opgeslagen in
+  `note_tags` (migratie 024), in kleine letters en zonder sync: de tekst
+  is de bron. `#idee/later` wordt opgeslagen als `idee` en `idee/later`,
+  zodat `idee` hem ook vindt. Hooguit 100 per notitie, en de zijbalk toont
+  er hooguit 1000.
+  - In de leesweergave is een tag een link naar `/notes?tag=…`: je
+    notities met die tag, de laatst gewijzigde eerst. Een ongeldige tag in
+    het adres geeft 400.
+  - Onder de boom staat een sectie "Tags", met per tag het aantal
+    notities.
+  - Bestaande notities krijgen hun tags uit een benadering in SQL: die telt
+    ook tags in code en koppen. De eerstvolgende save maakt het exact.
 - **Links in de editor** (N3b, `static/notes/editor-links.js`):
   - na `[[` een lijst van je notities. De titel alleen als de server de
     notitie daarmee vindt, anders het pad; de lijst komt uit de boom op de

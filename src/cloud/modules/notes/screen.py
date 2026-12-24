@@ -113,6 +113,7 @@ def render(
     open_folder: uuid.UUID | None = None,
     current: uuid.UUID | None = None,
     query: str = "",
+    tag: str = "",
     status: int = 200,
 ) -> Response:
     """A page of the notes screen, with the tree opened up to `open_folder`."""
@@ -127,6 +128,7 @@ def render(
         # Where something new goes: next to what is open, as in a file manager.
         "here": open_folder,
         "query": query,
+        "tag": tag,  # the tag whose notes the page lists
         "max_query": service.MAX_QUERY_LENGTH,
     }
     return web.page(templates, request, template, {**screen, **context}, status)

@@ -17,7 +17,7 @@ from starlette.staticfiles import StaticFiles
 
 from cloud.core import ui, web
 from cloud.core.auth import CurrentUser, current_user
-from cloud.modules.notes import links, markdown, screen, service
+from cloud.modules.notes import links, markdown, screen, service, tags
 from cloud.modules.notes.errors import (
     FolderNotFoundError,
     InvalidNoteError,
@@ -65,10 +65,15 @@ async def list_page(request: Request) -> Response:
         return screen.to_login()
     number = _page_number(request)
     query = _search_query(request)
+    tag = _tag_query(request)
     # One extra: tells whether there is a next page.
     limit, offset = PAGE_SIZE + 1, (number - 1) * PAGE_SIZE
     async with screen.pool(request).connection() as conn:
-        if query:
+        if tag:
+            notes = await service.tagged_notes(
+                conn, user.id, tag, limit=limit, offset=offset
+            )
+        elif query:
             notes = await service.search_notes(
                 conn, user.id, query, limit=limit, offset=offset
             )
@@ -80,7 +85,9 @@ async def list_page(request: Request) -> Response:
         "page_number": number,
         "has_next": len(notes) > PAGE_SIZE,
     }
-    return screen.render(request, "notes_list.html", context, tree, query=query)
+    return screen.render(
+        request, "notes_list.html", context, tree, query=query, tag=tag
+    )
 
 
 async def note_page(request: Request) -> Response:
@@ -431,6 +438,17 @@ def _search_query(request: Request) -> str:
     if len(query) > service.MAX_QUERY_LENGTH or not query.isprintable():
         raise HTTPException(status_code=400)
     return query
+
+
+def _tag_query(request: Request) -> str:
+    """The tag of ?tag=, as stored; "" without one."""
+    written = request.query_params.get("tag")
+    if written is None:
+        return ""
+    tag = tags.normalize(written)
+    if tag is None:
+        raise HTTPException(status_code=400)
+    return tag
 
 
 def _form(

@@ -558,6 +558,55 @@ fieldset label input {
   color: var(--danger);
 }
 
+/* --- Tags below the tree, with how many notes have each (N4c) ------------------ */
+
+.tag-heading {
+  margin: 0 0 var(--space-xs);
+  padding: 0 var(--space-sm);
+  color: var(--muted);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  text-transform: uppercase;
+}
+
+.tag-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tag-item {
+  display: flex;
+  gap: var(--space-sm);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  color: var(--foreground);
+  font-size: var(--text-secondary);
+  text-decoration: none;
+}
+
+.tag-item:hover {
+  background: var(--surface-secondary);
+}
+
+.tag-item[aria-current="page"] {
+  background: var(--primary-subtle);
+  color: var(--primary);
+  font-weight: var(--weight-medium);
+}
+
+.tag-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tag-count {
+  color: var(--muted);
+  font-size: var(--text-caption);
+}
+
 .tree ul {
   margin: 0;
   padding: 0;
@@ -826,6 +875,19 @@ span.wikilink-missing {
   color: var(--warning);
   text-decoration: underline dotted;
   cursor: help;
+}
+
+/* A #tag: a link to the notes with it, set apart from the text around it. */
+.markdown .tag {
+  padding: 0 var(--space-xs);
+  border-radius: var(--radius-sm);
+  background: var(--primary-subtle);
+  color: var(--primary);
+  text-decoration: none;
+}
+
+.markdown .tag:hover {
+  text-decoration: underline;
 }
 
 .backlinks {

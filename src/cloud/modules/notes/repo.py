@@ -10,7 +10,7 @@ from enum import StrEnum
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 
-from cloud.modules.notes.models import Folder, Note, NoteSummary
+from cloud.modules.notes.models import Folder, Note, NoteSummary, TagCount
 
 type Conn = AsyncConnection[TupleRow]
 
@@ -263,6 +263,51 @@ async def replace_links(
         " FROM unnest(%s::uuid[], %s::text[]) AS link (link_id, target)",
         [owner_id, source_id, [uuid.uuid7() for _ in targets], targets],
     )
+
+
+async def replace_tags(
+    conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID, tags: list[str]
+) -> None:
+    """The tags a note has, now: the old ones go, these come."""
+    await conn.execute(
+        "DELETE FROM note_tags WHERE owner_id = %s AND note_id = %s",
+        [owner_id, note_id],
+    )
+    if not tags:
+        return
+    await conn.execute(
+        "INSERT INTO note_tags (id, owner_id, note_id, tag, created_at, updated_at)"
+        " SELECT tag_id, %s, %s, tag, now(), now()"
+        " FROM unnest(%s::uuid[], %s::text[]) AS t (tag_id, tag)",
+        [owner_id, note_id, [uuid.uuid7() for _ in tags], tags],
+    )
+
+
+async def tag_counts(conn: Conn, owner_id: uuid.UUID, *, limit: int) -> list[TagCount]:
+    """One's tags, by tag, with how many live notes have each."""
+    cursor = await conn.execute(
+        "SELECT t.tag, count(*) FROM note_tags AS t JOIN notes AS n"
+        " ON n.owner_id = t.owner_id AND n.id = t.note_id"
+        " WHERE t.owner_id = %s AND n.deleted_at IS NULL"
+        " GROUP BY t.tag ORDER BY t.tag LIMIT %s",
+        [owner_id, limit],
+    )
+    return [TagCount(tag=r[0], notes=r[1]) for r in await cursor.fetchall()]
+
+
+async def tagged_notes(
+    conn: Conn, owner_id: uuid.UUID, tag: str, *, limit: int, offset: int
+) -> list[NoteSummary]:
+    """One's live notes with `tag`, most recently changed first."""
+    cursor = await conn.execute(
+        "SELECT n.id, n.folder_id, n.title, n.revision, n.updated_at"
+        " FROM note_tags AS t JOIN notes AS n"
+        " ON n.owner_id = t.owner_id AND n.id = t.note_id"
+        " WHERE t.owner_id = %s AND t.tag = %s AND n.deleted_at IS NULL"
+        " ORDER BY n.revision DESC LIMIT %s OFFSET %s",
+        [owner_id, tag, limit, offset],
+    )
+    return [_summary(r) for r in await cursor.fetchall()]
 
 
 async def linking_notes(

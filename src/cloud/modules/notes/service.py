@@ -17,7 +17,7 @@ from psycopg.errors import UniqueViolation
 from psycopg.rows import TupleRow
 
 from cloud.core.audit import AuditEvent, Outcome, record
-from cloud.modules.notes import links, markdown, repo
+from cloud.modules.notes import links, markdown, repo, tags
 from cloud.modules.notes.errors import (
     FolderConflictError,
     FolderNotEmptyError,
@@ -36,6 +36,7 @@ from cloud.modules.notes.models import (
     FolderNode,
     Note,
     NoteSummary,
+    TagCount,
     Tree,
 )
 
@@ -59,6 +60,8 @@ MAX_BACKLINKS = 500
 # bound on what one rename can make the server do.
 MAX_RELINKED = 1_000
 MAX_LINK_ROWS = 5_000
+# The tags the side shows: far more than a person keeps apart.
+MAX_TAGS_SHOWN = 1_000
 
 # Control characters can hide text or act on a terminal that shows it.
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -89,6 +92,7 @@ async def create_note(
                 conn, uuid.uuid7(), owner_id, folder_id, title, body
             )
         await repo.replace_links(conn, owner_id, note.id, markdown.link_targets(body))
+        await repo.replace_tags(conn, owner_id, note.id, markdown.tags_of(body))
         await _audit(conn, "notes.created", owner_id, "note", note.id)
     return note
 
@@ -150,6 +154,22 @@ async def search_notes(
     return await repo.search_notes(conn, owner_id, query, limit=limit, offset=offset)
 
 
+async def tagged_notes(
+    conn: Conn,
+    owner_id: uuid.UUID,
+    tag: str,
+    *,
+    limit: int = DEFAULT_PAGE_SIZE,
+    offset: int = 0,
+) -> list[NoteSummary]:
+    """One's own notes with this tag, or a tag under it; last changed first."""
+    found = tags.normalize(tag)
+    if found is None:
+        raise InvalidNoteError("invalid tag")
+    _check_page(limit, offset)
+    return await repo.tagged_notes(conn, owner_id, found, limit=limit, offset=offset)
+
+
 async def update_note(
     conn: Conn,
     owner_id: uuid.UUID,
@@ -174,6 +194,7 @@ async def update_note(
         if note is None:
             raise await _why_note_unchanged(conn, owner_id, note_id)
         await repo.replace_links(conn, owner_id, note.id, markdown.link_targets(body))
+        await repo.replace_tags(conn, owner_id, note.id, markdown.tags_of(body))
         await _audit(conn, "notes.updated", owner_id, "note", note.id)
         relinked = () if plan is None else await _relink(conn, owner_id, plan)
     return Changed(note, relinked)
@@ -231,6 +252,7 @@ async def delete_note(
         if not await repo.delete_note(conn, owner_id, note_id, base_revision):
             raise await _why_note_unchanged(conn, owner_id, note_id)
         await repo.replace_links(conn, owner_id, note_id, [])
+        await repo.replace_tags(conn, owner_id, note_id, [])
         await _audit(conn, "notes.deleted", owner_id, "note", note_id)
 
 
@@ -369,10 +391,15 @@ async def tree(conn: Conn, owner_id: uuid.UUID) -> Tree:
     """All of one's folders and notes, nested and sorted by name."""
     folders = await repo.all_folders(conn, owner_id)
     notes = await repo.all_notes(conn, owner_id)
-    return build_tree(folders, notes)
+    counts = await repo.tag_counts(conn, owner_id, limit=MAX_TAGS_SHOWN)
+    return build_tree(folders, notes, counts)
 
 
-def build_tree(folders: list[Folder], notes: list[NoteSummary]) -> Tree:
+def build_tree(
+    folders: list[Folder],
+    notes: list[NoteSummary],
+    counts: Iterable[TagCount] = (),
+) -> Tree:
     children = _children(folders)
     notes_in: dict[uuid.UUID | None, list[NoteSummary]] = {}
     for note in notes:
@@ -388,6 +415,7 @@ def build_tree(folders: list[Folder], notes: list[NoteSummary]) -> Tree:
     return Tree(
         folders=tuple(node(f) for f in children.get(None, [])),
         notes=tuple(notes_in.get(None, [])),
+        tags=tuple(counts),
     )
 
 

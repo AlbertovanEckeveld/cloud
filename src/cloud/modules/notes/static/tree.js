@@ -123,7 +123,7 @@ function start(nav) {
     const open = [...nav.querySelectorAll("details[open] > summary")].map(
       (summary) => summary.dataset.id,
     );
-    for (const selector of ["nav.tree", ".breadcrumb", ".tree-header"]) {
+    for (const selector of ["nav.tree", ".breadcrumb", ".tree-header", "nav.tag-section"]) {
       const fresh = page.querySelector(selector);
       const old = document.querySelector(selector);
       if (fresh && old) {

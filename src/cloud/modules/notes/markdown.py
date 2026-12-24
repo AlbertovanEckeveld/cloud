@@ -6,11 +6,13 @@ the app. With the CSP as a second line, a note can never run a script.
 
 [[Links]] to other notes are a rule of our own: [[Titel]], [[Map/Titel]],
 each with an optional |alias. Which note a link names, `resolve` decides.
+So is #tag (tags.py): a link to the notes with that tag.
 """
 
 import re
 from collections.abc import Callable, Iterator, MutableMapping, Sequence
 from dataclasses import dataclass
+from urllib.parse import quote
 
 from markdown_it import MarkdownIt
 from markdown_it.common.utils import escapeHtml
@@ -23,7 +25,7 @@ from markupsafe import Markup
 from mdit_py_plugins.footnote import footnote_plugin
 from mdit_py_plugins.tasklists import tasklists_plugin
 
-from cloud.modules.notes import links
+from cloud.modules.notes import links, tags
 from cloud.modules.notes.links import Kind, Resolution
 
 type Resolve = Callable[[str], Resolution]
@@ -157,6 +159,48 @@ def _render_wikilink(
             )
 
 
+# What may come right before a #tag: it starts a word.
+_BEFORE_TAG = frozenset(" \t\n([*_~\"'")
+
+
+def _tag(state: StateInline, silent: bool) -> bool:
+    pos = state.pos
+    if state.src[pos] != "#" or state.linkLevel > 0:
+        return False
+    if pos > 0 and state.src[pos - 1] not in _BEFORE_TAG:
+        return False
+    end = tags.ends_at(state.src, pos + 1)
+    if end is None:
+        return False
+    if not silent:
+        token = state.push("tag", "", 0)
+        written = state.src[pos + 1 : end]
+        token.meta = {"tag": tags.normalize(written), "text": written}
+    state.pos = end
+    return True
+
+
+def _render_tag(
+    renderer: RendererHTML,
+    tokens: Sequence[Token],
+    idx: int,
+    options: OptionsDict,
+    env: MutableMapping[str, object],
+) -> str:
+    meta = tokens[idx].meta
+    href = f"/notes?tag={quote(meta['tag'], safe='')}"  # "/" too: %2F
+    return f'<a class="tag" href="{href}">#{escapeHtml(meta["text"])}</a>'
+
+
+def _no_tags_in_headings(state: StateCore) -> None:
+    # A heading is about the text below it, not the note: its #tag is text.
+    for index, token in enumerate(state.tokens):
+        if token.type == "heading_open":
+            for child in state.tokens[index + 1].children or []:
+                if child.type == "tag":
+                    child.type, child.content = "text", f"#{child.meta['text']}"
+
+
 def _heading_ids(state: StateCore) -> None:
     used: set[str] = set()
     for index, token in enumerate(state.tokens):
@@ -190,9 +234,12 @@ _markdown = (
     .use(footnote_plugin)
 )
 _markdown.inline.ruler.before("link", "wikilink", _wikilink)
+_markdown.inline.ruler.before("link", "tag", _tag)
+_markdown.core.ruler.push("no_tags_in_headings", _no_tags_in_headings)
 _markdown.core.ruler.push("heading_ids", _heading_ids)
 _markdown.add_render_rule("link_open", _link_open)
 _markdown.add_render_rule("wikilink", _render_wikilink)
+_markdown.add_render_rule("tag", _render_tag)
 
 
 def render(text: str, resolve: Resolve | None = None) -> Markup:
@@ -218,6 +265,23 @@ def _wikilink_keys(tokens: Sequence[Token]) -> Iterator[str]:
             yield token.meta["key"]
         if token.children:
             yield from _wikilink_keys(token.children)
+
+
+def tags_of(text: str) -> list[str]:
+    """The tags in a text, with those above them: once each, in order; none
+    in code or in a heading."""
+    found = dict.fromkeys(
+        name for tag in _tags(_markdown.parse(text)) for name in tags.with_parents(tag)
+    )
+    return list(found)[: tags.MAX_TAGS]
+
+
+def _tags(tokens: Sequence[Token]) -> Iterator[str]:
+    for token in tokens:
+        if token.type == "tag":
+            yield token.meta["tag"]
+        if token.children:
+            yield from _tags(token.children)
 
 
 def code_lines(text: str) -> set[int]:
