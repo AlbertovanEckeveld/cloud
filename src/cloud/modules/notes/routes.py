@@ -5,20 +5,25 @@ The service checks the owner on every action.
 """
 
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from pathlib import Path
+from urllib.parse import quote
 
-from starlette.datastructures import FormData
+from starlette.datastructures import FormData, UploadFile
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import RedirectResponse, Response
+from starlette.responses import RedirectResponse, Response, StreamingResponse
 from starlette.routing import BaseRoute, Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from cloud.core import ui, web
 from cloud.core.auth import CurrentUser, current_user
+from cloud.core.storage import StorageError
+from cloud.modules.notes import attachments as files
 from cloud.modules.notes import links, markdown, screen, service, tags
 from cloud.modules.notes.errors import (
+    AttachmentTooLargeError,
+    FavouritesChangedError,
     FolderNotFoundError,
     InvalidNoteError,
     LimitReachedError,
@@ -26,7 +31,7 @@ from cloud.modules.notes.errors import (
     NoteConflictError,
     NoteNotFoundError,
 )
-from cloud.modules.notes.models import Changed, Note, NoteSummary, Tree
+from cloud.modules.notes.models import Attachment, Changed, Note, NoteSummary, Tree
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -34,6 +39,8 @@ NAVIGATION = (ui.NavGroup(None, (ui.NavItem("/notes", "Notities", "notebook-pen"
 
 PAGE_SIZE = service.DEFAULT_PAGE_SIZE
 MAX_PAGE = 1000
+# The newest; more fits no page anyone reads, and the clean-up empties it.
+MAX_TRASH_SHOWN = 500
 # A part holds its text as UTF-8: at most four bytes a character.
 MAX_TEXT_PART = service.MAX_BODY_LENGTH * 4
 COPY_SUFFIX = " (conflictkopie)"
@@ -49,6 +56,27 @@ FOLDER_GONE = "Die map bestaat niet (meer). Kies een andere."
 TOO_MANY = f"Je hebt het maximum van {service.MAX_NOTES} notities bereikt."
 CHANGED = "Deze notitie is intussen gewijzigd, bijvoorbeeld in een ander tabblad."
 NO_LINK = "Dit is geen link naar een notitie."
+TOO_MANY_FAVOURITES = (
+    f"Je hebt het maximum van {service.MAX_FAVOURITES} favorieten bereikt."
+)
+# The file and the form around it; the service checks the file itself.
+MAX_UPLOAD_BODY = service.MAX_ATTACHMENT_SIZE + 64 * 1024
+UPLOAD_CHUNK = 64 * 1024
+# For a file served as it is: never a page that runs anything, whatever it
+# turns out to hold (ADR-0006, N5). On top of the app's own policy.
+ATTACHMENT_POLICY = "sandbox; default-src 'none'"
+ATTACHMENT_TOO_LARGE = (
+    "Dit bestand is te groot: hooguit "
+    f"{service.MAX_ATTACHMENT_SIZE // (1024 * 1024)} MB per bestand, en "
+    f"{service.MAX_ATTACHMENT_BYTES // (1024 * 1024 * 1024)} GB aan bijlagen samen."
+)
+TOO_MANY_ATTACHMENTS = f"Een notitie heeft hooguit {service.MAX_ATTACHMENTS} bijlagen."
+ATTACHMENT_NAME_INVALID = "Dit bestand heeft geen bruikbare naam."
+STORAGE_FAILED = "Opslaan lukte niet. Probeer het later opnieuw."
+NOT_RESTORED = "Terugzetten lukte niet: die naam is al te vaak gebruikt."
+FAVOURITES_CHANGED = (
+    "Je favorieten zijn intussen gewijzigd, bijvoorbeeld in een ander tabblad."
+)
 CONFLICT = (
     "Deze notitie is gewijzigd sinds je hem opende, bijvoorbeeld in een ander"
     " tabblad. Jouw versie is niet opgeslagen."
@@ -100,11 +128,13 @@ async def note_page(request: Request) -> Response:
         note = await _get(conn, user, note_id)
         tree = await service.tree(conn, user.id)
         linked_from = await _backlinks(conn, user, note, tree)
+        attached = await service.attachments(conn, user.id, note_id)
     return _note(
         request,
         tree,
         note,
         linked_from,
+        attached=attached,
         title=note.title,
         body=note.body,
         folder_id=note.folder_id,
@@ -272,7 +302,9 @@ async def delete(request: Request) -> Response:
     revision = screen.revision(form)
     try:
         async with screen.pool(request).connection() as conn:
-            await service.delete_note(conn, user.id, note_id, base_revision=revision)
+            batch = await service.delete_note(
+                conn, user.id, note_id, base_revision=revision
+            )
     except NoteNotFoundError:
         raise HTTPException(status_code=404) from None
     except NoteConflictError as conflict:
@@ -280,8 +312,64 @@ async def delete(request: Request) -> Response:
             return screen.json({"error": CHANGED}, 409)
         return _conflict(request, conflict, title=None, body=None)
     if screen.wants_json(request):
-        return screen.json({})
+        return screen.json({"trash": str(batch)})  # for "Ongedaan maken"
     return RedirectResponse("/notes", status_code=303)
+
+
+async def restore(request: Request) -> Response:
+    """Out of the trash: a batch, as a delete named it."""
+    user = current_user(request)
+    if user is None:
+        return screen.to_login()
+    batch: uuid.UUID = request.path_params["batch"]
+    form = await web.checked_form(request, max_fields=2)
+    # From the trash page: back there. Only this one word: never a URL from
+    # the form, which would make this an open redirect.
+    back = screen.text(form, "back")
+    if back not in ("", "trash"):
+        raise HTTPException(status_code=400)
+    try:
+        async with screen.pool(request).connection() as conn:
+            restored = await service.restore(conn, user.id, batch)
+    except NoteNotFoundError, FolderNotFoundError:
+        raise HTTPException(status_code=404) from None
+    except NameTakenError:
+        return screen.json({"error": NOT_RESTORED}, 400)
+    kind = "" if isinstance(restored, Note) else "folders/"
+    url = "/notes/trash" if back else f"/notes/{kind}{restored.id}"
+    if screen.wants_json(request):
+        return screen.json({"url": url})
+    return RedirectResponse(url, status_code=303)
+
+
+async def trash_page(request: Request) -> Response:
+    """What is in the trash, to put back; and to empty it."""
+    user = current_user(request)
+    if user is None:
+        return screen.to_login()
+    async with screen.pool(request).connection() as conn:
+        batches = await service.trash(conn, user.id)
+        tree = await service.tree(conn, user.id)
+    context = {
+        "batches": batches[:MAX_TRASH_SHOWN],
+        "more": len(batches) > MAX_TRASH_SHOWN,
+        "trash_days": service.TRASH_DAYS,
+        "in_trash": True,
+    }
+    return screen.render(request, "notes_trash.html", context, tree)
+
+
+async def empty_trash(request: Request) -> Response:
+    """All of it, gone for good; the page asks first (a popover)."""
+    user = current_user(request)
+    if user is None:
+        return screen.to_login()
+    await web.checked_form(request, max_fields=1)
+    async with screen.pool(request).connection() as conn:
+        await service.empty_trash(conn, user.id)
+    if screen.wants_json(request):
+        return screen.json({})
+    return RedirectResponse("/notes/trash", status_code=303)
 
 
 async def rename(request: Request) -> Response:
@@ -316,6 +404,161 @@ async def move(request: Request) -> Response:
         )
 
     return await _tree_change(request, change)
+
+
+async def favourite(request: Request) -> Response:
+    """A favourite or not (on=1 or on=0): from the tree's menu."""
+    user = current_user(request)
+    if user is None:
+        return screen.to_login()
+    note_id: uuid.UUID = request.path_params["note_id"]
+    form = await web.checked_form(request, max_fields=2)
+    on = screen.text(form, "on")
+    if on not in ("0", "1"):
+        raise HTTPException(status_code=400)
+    try:
+        async with screen.pool(request).connection() as conn:
+            await service.set_favourite(conn, user.id, note_id, on=on == "1")
+    except NoteNotFoundError:
+        raise HTTPException(status_code=404) from None
+    except LimitReachedError:
+        return screen.json({"error": TOO_MANY_FAVOURITES}, 400)
+    if screen.wants_json(request):
+        return screen.json({"favourite": on == "1"})
+    return RedirectResponse(f"/notes/{note_id}", status_code=303)
+
+
+async def order_favourites(request: Request) -> Response:
+    """The favourites in a new order (note_id, repeated), dragged above the
+    tree. Not a revision: the order names them all, so the server sees when
+    one was added or taken off elsewhere."""
+    user = current_user(request)
+    if user is None:
+        return screen.to_login()
+    # The token and at most one field per favourite; more is refused (400).
+    form = await web.checked_form(request, max_fields=service.MAX_FAVOURITES + 1)
+    note_ids = [_note_id(value) for value in form.getlist("note_id")]
+    if len(set(note_ids)) != len(note_ids):
+        raise HTTPException(status_code=400)
+    try:
+        async with screen.pool(request).connection() as conn:
+            await service.order_favourites(conn, user.id, note_ids)
+    except FavouritesChangedError:
+        return screen.json({"error": FAVOURITES_CHANGED}, 409)
+    if screen.wants_json(request):
+        return screen.json({"ordered": True})
+    return RedirectResponse("/notes", status_code=303)
+
+
+def _note_id(value: object) -> uuid.UUID:
+    if not isinstance(value, str) or len(value) != screen.UUID_LENGTH:
+        raise HTTPException(status_code=400)
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        raise HTTPException(status_code=400) from None
+
+
+async def add_attachment(request: Request) -> Response:
+    """A file for the note, from its ⋯ menu."""
+    user = current_user(request)
+    if user is None:
+        return screen.to_login()  # before the body is read at all
+    note_id: uuid.UUID = request.path_params["note_id"]
+    form = await web.checked_upload(request, max_fields=2)
+    try:
+        upload = form.get("file")
+        if not isinstance(upload, UploadFile):
+            raise HTTPException(status_code=400)
+        try:
+            async with screen.pool(request).connection() as conn:
+                added = await service.add_attachment(
+                    conn,
+                    screen.storage(request),
+                    user.id,
+                    note_id,
+                    name=upload.filename or "",
+                    chunks=_chunks(upload),
+                )
+        except NoteNotFoundError:
+            raise HTTPException(status_code=404) from None
+        except AttachmentTooLargeError:
+            return _refused(request, ATTACHMENT_TOO_LARGE, 413)
+        except LimitReachedError:
+            return _refused(request, TOO_MANY_ATTACHMENTS, 400)
+        except InvalidNoteError, NameTakenError:
+            return _refused(request, ATTACHMENT_NAME_INVALID, 400)
+        except StorageError:
+            return _refused(request, STORAGE_FAILED, 503)
+    finally:
+        await form.close()  # the temporary file, also after a failure
+    if screen.wants_json(request):
+        url = f"/notes/{note_id}/attachments/{added.id}"
+        return screen.json({"id": str(added.id), "name": added.name, "url": url})
+    return RedirectResponse(f"/notes/{note_id}", status_code=303)
+
+
+async def attachment(request: Request) -> Response:
+    """The file itself: an image inline, anything else only as a download."""
+    user = current_user(request)
+    if user is None:
+        return screen.to_login()
+    note_id: uuid.UUID = request.path_params["note_id"]
+    attachment_id: uuid.UUID = request.path_params["attachment_id"]
+    try:
+        async with screen.pool(request).connection() as conn:
+            item, stream = await service.open_attachment(
+                conn, screen.storage(request), user.id, note_id, attachment_id
+            )
+    except NoteNotFoundError:
+        raise HTTPException(status_code=404) from None
+    except StorageError:
+        raise HTTPException(status_code=503) from None
+    inline = item.content_type in files.IMAGES
+    disposition = "inline" if inline else "attachment"
+    # RFC 6266: the name percent-encoded, so no quote or line break in it can
+    # end the header or add one.
+    name = quote(item.name, safe="")
+    return StreamingResponse(
+        stream,
+        media_type=item.content_type if inline else files.DOWNLOAD,
+        headers={
+            "content-length": str(stream.size),
+            "content-disposition": f"{disposition}; filename*=UTF-8''{name}",
+            "cache-control": "no-store",
+            "content-security-policy": ATTACHMENT_POLICY,
+        },
+    )
+
+
+async def delete_attachment(request: Request) -> Response:
+    user = current_user(request)
+    if user is None:
+        return screen.to_login()
+    note_id: uuid.UUID = request.path_params["note_id"]
+    attachment_id: uuid.UUID = request.path_params["attachment_id"]
+    await web.checked_form(request, max_fields=1)
+    try:
+        async with screen.pool(request).connection() as conn:
+            await service.delete_attachment(
+                conn, screen.storage(request), user.id, note_id, attachment_id
+            )
+    except NoteNotFoundError:
+        raise HTTPException(status_code=404) from None
+    if screen.wants_json(request):
+        return screen.json({})
+    return RedirectResponse(f"/notes/{note_id}", status_code=303)
+
+
+async def _chunks(upload: UploadFile) -> AsyncIterator[bytes]:
+    while chunk := await upload.read(UPLOAD_CHUNK):
+        yield chunk
+
+
+def _refused(request: Request, message: str, status: int) -> Response:
+    if screen.wants_json(request):
+        return screen.json({"error": message}, status)
+    raise HTTPException(status_code=status)
 
 
 async def follow_link(request: Request) -> Response:
@@ -495,13 +738,16 @@ def _note(
     saved: bool = False,
     error: str | None = None,
     status: int = 200,
+    attached: Sequence[Attachment] = (),
 ) -> Response:
     all_chains = screen.chains(tree)
     html = None
     if reading:
         resolver = links.Resolver(tree)
         html = markdown.render(
-            note.body, lambda key: resolver.resolve(key, note.folder_id)
+            note.body,
+            lambda key: resolver.resolve(key, note.folder_id),
+            _embedder(note, attached),
         )
     context = {
         "note": note,
@@ -523,6 +769,10 @@ def _note(
         "error": error,
         "max_title": service.MAX_TITLE_LENGTH,
         "max_body": service.MAX_BODY_LENGTH,
+        "attachments": [
+            (item, screen.size_text(item.size), item.content_type in files.IMAGES)
+            for item in attached
+        ],
     }
     return screen.render(
         request,
@@ -538,6 +788,22 @@ def _note(
 def _copy_title(title: str) -> str:
     keep = service.MAX_TITLE_LENGTH - len(COPY_SUFFIX)
     return title.strip()[:keep] + COPY_SUFFIX
+
+
+def _embedder(note: Note, attached: Sequence[Attachment]) -> markdown.Embed:
+    """Finds an ![[attachment]] of this note by its name, whatever the case."""
+    by_name = {item.name.lower(): item for item in attached}
+
+    def embed(name: str) -> markdown.Embedded | None:
+        item = by_name.get(name.strip().lower())
+        if item is None:
+            return None
+        return markdown.Embedded(
+            url=f"/notes/{note.id}/attachments/{item.id}",
+            image=item.content_type in files.IMAGES,
+        )
+
+    return embed
 
 
 def _conflict(
@@ -568,6 +834,27 @@ routes: list[BaseRoute] = [
     Route("/notes/{note_id:uuid}/rename", rename, methods=["POST"]),
     Route("/notes/{note_id:uuid}/move", move, methods=["POST"]),
     Route("/notes/{note_id:uuid}/link", follow_link, methods=["GET"]),
+    Route("/notes/{note_id:uuid}/favourite", favourite, methods=["POST"]),
+    Route("/notes/favourites/order", order_favourites, methods=["POST"]),
+    Route(
+        "/notes/{note_id:uuid}/attachments",
+        add_attachment,
+        methods=["POST"],
+        max_body_size=MAX_UPLOAD_BODY,
+    ),
+    Route(
+        "/notes/{note_id:uuid}/attachments/{attachment_id:uuid}",
+        attachment,
+        methods=["GET"],
+    ),
+    Route(
+        "/notes/{note_id:uuid}/attachments/{attachment_id:uuid}/delete",
+        delete_attachment,
+        methods=["POST"],
+    ),
+    Route("/notes/trash", trash_page, methods=["GET"]),
+    Route("/notes/trash/empty", empty_trash, methods=["POST"]),
+    Route("/notes/trash/{batch:uuid}/restore", restore, methods=["POST"]),
     # The editor and the CodeMirror it uses; StaticFiles refuses paths
     # outside the folder.
     Mount("/static/notes", app=StaticFiles(directory=STATIC_DIR)),

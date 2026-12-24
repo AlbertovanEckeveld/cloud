@@ -152,7 +152,8 @@ async def test_a_deleted_note_has_no_tags(db: Conn, alice: User) -> None:
 
     await service.delete_note(db, alice.id, note.id, base_revision=note.revision)
 
-    assert await stored_tags(db, note.id) == []
+    # In the trash (N4e) its tags are kept, for when it comes back; not counted.
+    assert (await service.tree(db, alice.id)).tags == ()
 
 
 @pytest.mark.asyncio
