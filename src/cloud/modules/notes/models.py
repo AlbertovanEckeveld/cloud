@@ -67,3 +67,29 @@ class Tree:
     notes: tuple[NoteSummary, ...]  # those at the top
     tags: tuple[TagCount, ...] = ()  # by tag
     favourites: tuple[NoteSummary, ...] = ()  # in their own order
+
+
+@dataclass(frozen=True, slots=True)
+class Trashed:
+    """A note or folder in the trash, without its text."""
+
+    id: uuid.UUID
+    parent_id: uuid.UUID | None  # its folder, or the folder above it
+    name: str  # a note's title, a folder's name
+    batch: uuid.UUID  # what went in with it
+    trashed_at: datetime
+    is_folder: bool
+
+
+@dataclass(frozen=True, slots=True)
+class TrashBatch:
+    """What went into the trash together, shown as what was on top of it."""
+
+    id: uuid.UUID
+    item_id: uuid.UUID
+    name: str
+    is_folder: bool
+    notes: int  # in it besides, for a folder
+    folders: int
+    trashed_at: datetime
+    expires_at: datetime  # when the daily clean-up empties it for good

@@ -233,6 +233,18 @@ wordt nooit stil overschreven.
     na een delete vanuit het ⋯-menu van de notitie zelf.
   - Audit: `notes.deleted`, `notes.folder_deleted` en `notes.restored`,
     met alleen het id.
+  - De pagina "Prullenbak" (N4e-2, `/notes/trash`, met een link onder de
+    boom) toont elke batch als wat er bovenop lag, met wat erin zat, de
+    datum en wanneer hij weggaat. Terugzetten blijft op die pagina
+    (`back=trash`: alleen dat ene woord, nooit een URL uit het formulier,
+    dus geen open redirect).
+  - "Prullenbak legen" vraagt eerst, in een native popover (geen script,
+    de CSP blijft gelijk). Een dagelijkse taak (`purge_old_trash` in
+    `run_daily`) leegt wat er langer dan 30 dagen ligt. In beide gevallen
+    blijft een tombstone over: titel, tekst, links en tags gaan, een
+    favoriet wordt ook een tombstone. Audit: `notes.trash_emptied` (door
+    de gebruiker) en `notes.trash_purged` (zonder actor, met de eigenaar
+    als doel).
 - **Links in de editor** (N3b, `static/notes/editor-links.js`):
   - na `[[` een lijst van je notities. De titel alleen als de server de
     notitie daarmee vindt, anders het pad; de lijst komt uit de boom op de

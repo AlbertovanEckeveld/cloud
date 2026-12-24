@@ -5,12 +5,19 @@ even a service bug cannot reach someone else's note (defense in depth).
 """
 
 import uuid
+from datetime import timedelta
 from enum import StrEnum
 
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 
-from cloud.modules.notes.models import Folder, Note, NoteSummary, TagCount
+from cloud.modules.notes.models import (
+    Folder,
+    Note,
+    NoteSummary,
+    TagCount,
+    Trashed,
+)
 
 type Conn = AsyncConnection[TupleRow]
 
@@ -326,6 +333,64 @@ async def restore_folder(
     )
     row = await cursor.fetchone()
     return None if row is None else _folder(row)
+
+
+async def trash_items(conn: Conn, owner_id: uuid.UUID) -> list[Trashed]:
+    """Everything of one's own in the trash, without text."""
+    cursor = await conn.execute(
+        "SELECT id, parent_id, name, trash_batch, trashed_at, true FROM note_folders"
+        " WHERE owner_id = %s AND deleted_at IS NULL AND trashed_at IS NOT NULL"
+        " UNION ALL"
+        " SELECT id, folder_id, title, trash_batch, trashed_at, false FROM notes"
+        " WHERE owner_id = %s AND deleted_at IS NULL AND trashed_at IS NOT NULL",
+        [owner_id, owner_id],
+    )
+    return [Trashed(*row) for row in await cursor.fetchall()]
+
+
+async def owners_with_trash(conn: Conn, older_than: timedelta) -> list[uuid.UUID]:
+    """Whose trash holds something put in longer ago than `older_than`."""
+    cursor = await conn.execute(
+        "SELECT owner_id FROM notes WHERE deleted_at IS NULL"
+        " AND trashed_at <= now() - %s"
+        " UNION SELECT owner_id FROM note_folders WHERE deleted_at IS NULL"
+        " AND trashed_at <= now() - %s",
+        [older_than, older_than],
+    )
+    return [r[0] for r in await cursor.fetchall()]
+
+
+async def purge_trash(conn: Conn, owner_id: uuid.UUID, older_than: timedelta) -> None:
+    """Gone for good: what one put in the trash longer ago than `older_than`
+    (zero: all of it) becomes a tombstone, for offline clients; its title,
+    text, links and tags go, and a favourite becomes a tombstone too."""
+    cursor = await conn.execute(
+        "UPDATE notes SET title = '', body = '', deleted_at = now(),"
+        " trashed_at = NULL, trash_batch = NULL"
+        " WHERE owner_id = %s AND deleted_at IS NULL AND trashed_at <= now() - %s"
+        " RETURNING id",
+        [owner_id, older_than],
+    )
+    gone = [r[0] for r in await cursor.fetchall()]
+    await conn.execute(
+        "UPDATE note_folders SET name = '', deleted_at = now(),"
+        " trashed_at = NULL, trash_batch = NULL"
+        " WHERE owner_id = %s AND deleted_at IS NULL AND trashed_at <= now() - %s",
+        [owner_id, older_than],
+    )
+    await conn.execute(
+        "DELETE FROM note_links WHERE owner_id = %s AND source_id = ANY(%s)",
+        [owner_id, gone],
+    )
+    await conn.execute(
+        "DELETE FROM note_tags WHERE owner_id = %s AND note_id = ANY(%s)",
+        [owner_id, gone],
+    )
+    await conn.execute(
+        "UPDATE note_favourites SET deleted_at = now()"
+        " WHERE owner_id = %s AND note_id = ANY(%s) AND deleted_at IS NULL",
+        [owner_id, gone],
+    )
 
 
 async def restore_batch(conn: Conn, owner_id: uuid.UUID, batch: uuid.UUID) -> None:

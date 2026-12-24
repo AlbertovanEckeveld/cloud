@@ -558,6 +558,54 @@ fieldset label input {
   color: var(--danger);
 }
 
+/* Below the tree: to the trash (N4e). */
+.trash-link {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  margin-top: var(--space-md);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  font-size: var(--text-secondary);
+  text-decoration: none;
+}
+
+.trash-link .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.trash-link:hover {
+  background: var(--surface-secondary);
+}
+
+.trash-link[aria-current="page"] {
+  background: var(--primary-subtle);
+  color: var(--primary);
+}
+
+.trash-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+/* A question before something that cannot be undone: centred, as a dialog. */
+.confirm-popover {
+  max-width: 28rem;
+  padding: var(--space-lg);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  color: var(--foreground);
+}
+
+.confirm-popover p {
+  margin: 0 0 var(--space-md);
+}
+
 /* "Ongedaan maken" after a delete: a button that reads as a link. */
 .status-action {
   padding: 0;

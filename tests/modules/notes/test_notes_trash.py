@@ -1,8 +1,9 @@
-"""The trash (N4e-1): deleting puts in the trash, and restore takes out."""
+"""The trash (N4e): deleting puts in, restore takes out, emptying ends it."""
 
 import json
 import uuid
 from collections.abc import Mapping
+from datetime import timedelta
 
 import pytest
 import pytest_asyncio
@@ -356,6 +357,114 @@ async def test_only_ones_own_batch_once(db: Conn, alice: User, bob: User) -> Non
         await service.restore(db, alice.id, batch)
 
 
+# --- the trash itself (N4e-2) -------------------------------------------------------
+
+
+async def test_the_trash_shows_each_batch_by_what_was_on_top(
+    db: Conn, alice: User
+) -> None:
+    await trash(db, alice, await note(db, alice, "Plan"))
+    werk = await service.create_folder(db, alice.id, name="Werk")
+    kind = await service.create_folder(db, alice.id, name="Kind", parent_id=werk.id)
+    await note(db, alice, "Een", folder=werk)
+    await note(db, alice, "Twee", folder=kind)
+    batch = await trash(db, alice, werk)
+
+    shown = await service.trash(db, alice.id)
+
+    assert [(b.name, b.is_folder, b.notes, b.folders) for b in shown] == [
+        ("Werk", True, 2, 1),  # newest first
+        ("Plan", False, 0, 0),
+    ]
+    assert shown[0].id == batch and shown[0].item_id == werk.id
+    assert shown[0].expires_at - shown[0].trashed_at == timedelta(
+        days=service.TRASH_DAYS
+    )
+
+
+async def test_the_trash_is_ones_own(db: Conn, alice: User, bob: User) -> None:
+    await trash(db, alice, await note(db, alice, "Plan"))
+
+    assert await service.trash(db, bob.id) == []
+
+
+async def test_emptied_leaves_only_tombstones(db: Conn, alice: User) -> None:
+    """Gone for good; the rows stay, so an offline client hears of it."""
+    plan = await note(db, alice, "Plan", "geheim #werk [[Idee]]")
+    await service.set_favourite(db, alice.id, plan.id, on=True)
+    werk = await service.create_folder(db, alice.id, name="Werk")
+    batch = await trash(db, alice, plan)
+    await trash(db, alice, werk)
+    blijft = await note(db, alice, "Blijft", "#werk")
+
+    await service.empty_trash(db, alice.id)
+
+    title, body, trashed, in_batch, revision = await stored(db, "notes", plan.id)
+    assert (title, body, trashed, in_batch) == ("", "", False, None)
+    assert isinstance(revision, int)
+    assert (await stored(db, "note_folders", werk.id))[0] == ""
+    cursor = await db.execute(
+        "SELECT (SELECT count(*) FROM note_links WHERE source_id = %s),"
+        " (SELECT count(*) FROM note_tags WHERE note_id = %s),"
+        " (SELECT bool_and(deleted_at IS NOT NULL) FROM note_favourites"
+        " WHERE note_id = %s),"
+        " (SELECT deleted_at IS NOT NULL FROM notes WHERE id = %s)",
+        [plan.id, plan.id, plan.id, plan.id],
+    )
+    assert await cursor.fetchone() == (0, 0, True, True)
+    assert await service.trash(db, alice.id) == []
+    with pytest.raises(NoteNotFoundError):
+        await service.restore(db, alice.id, batch)
+    assert (await service.get_note(db, alice.id, blijft.id)).body == "#werk"
+
+
+async def test_emptying_is_ones_own_and_audited(
+    db: Conn, alice: User, bob: User
+) -> None:
+    await trash(db, alice, await note(db, alice, "Plan"))
+
+    await service.empty_trash(db, bob.id)
+
+    assert len(await service.trash(db, alice.id)) == 1
+    cursor = await db.execute(
+        "SELECT actor_id, target_id FROM audit_events"
+        " WHERE action = 'notes.trash_emptied'"
+    )
+    assert await cursor.fetchall() == [(bob.id, str(bob.id))]
+
+
+async def test_after_so_many_days_the_trash_goes_by_itself(
+    db: Conn, alice: User, bob: User
+) -> None:
+    old = await trash(db, alice, await note(db, alice, "Oud"))
+    old_folder = await trash(
+        db, alice, await service.create_folder(db, alice.id, name="Oude map")
+    )
+    await trash(db, alice, await note(db, alice, "Nieuw"))
+    await trash(db, bob, await note(db, bob, "Van Bob"))
+    days = service.TRASH_DAYS
+    await db.execute(
+        "UPDATE notes SET trashed_at = now() - make_interval(days => %s)"
+        " WHERE trash_batch = %s",
+        [days + 1, old],
+    )
+    await db.execute(
+        "UPDATE note_folders SET trashed_at = now() - make_interval(days => %s)"
+        " WHERE trash_batch = %s",
+        [days + 1, old_folder],
+    )
+
+    await service.purge_old_trash(db)
+
+    assert [b.name for b in await service.trash(db, alice.id)] == ["Nieuw"]
+    assert [b.name for b in await service.trash(db, bob.id)] == ["Van Bob"]
+    cursor = await db.execute(
+        "SELECT actor_id, target_id FROM audit_events"
+        " WHERE action = 'notes.trash_purged'"
+    )
+    assert await cursor.fetchall() == [(None, str(alice.id))]
+
+
 # --- the routes -------------------------------------------------------------------
 
 
@@ -539,3 +648,68 @@ async def test_a_name_taken_too_often_is_said(
 
     assert status == 400
     assert json.loads(body)["error"] == routes.NOT_RESTORED
+
+
+async def test_the_trash_page_lists_and_restores(client: Client, username: str) -> None:
+    await client.login(username)
+    plan = await new_note(client, "Plan")
+    batch = await delete(client, f"/notes/{plan}", plan)
+
+    page = (await client.get("/notes/trash")).body
+    assert b'<a class="trash-link" href="/notes/trash" aria-current="page"' in page
+    assert b"Plan" in page
+    assert f'action="/notes/trash/{batch}/restore"'.encode() in page
+    token = await csrf_from(await client.get("/notes"))
+    response = await client.post(
+        f"/notes/trash/{batch}/restore", {"csrf_token": token, "back": "trash"}
+    )
+
+    assert response.status == 303
+    assert response.headers["location"] == "/notes/trash"
+    assert b"De prullenbak is leeg." in (await client.get("/notes/trash")).body
+
+
+async def test_restore_goes_back_only_to_the_trash(
+    client: Client, username: str
+) -> None:
+    await client.login(username)
+    plan = await new_note(client, "Plan")
+    batch = await delete(client, f"/notes/{plan}", plan)
+    token = await csrf_from(await client.get("/notes"))
+
+    response = await client.post(
+        f"/notes/trash/{batch}/restore",
+        {"csrf_token": token, "back": "https://elders.example"},
+    )
+
+    assert response.status == 400
+
+
+async def test_the_trash_is_emptied(client: Client, username: str) -> None:
+    await client.login(username)
+    plan = await new_note(client, "Plan")
+    batch = await delete(client, f"/notes/{plan}", plan)
+    token = await csrf_from(await client.get("/notes/trash"))
+
+    response = await client.post("/notes/trash/empty", {"csrf_token": token})
+
+    assert response.status == 303
+    assert response.headers["location"] == "/notes/trash"
+    status, _, _ = await restore(client, batch, JSON)
+    assert status == 404
+
+
+async def test_emptying_needs_the_csrf_token(client: Client, username: str) -> None:
+    await client.login(username)
+
+    response = await client.post("/notes/trash/empty", {})
+
+    assert response.status == 403
+
+
+async def test_the_trash_needs_a_login(client: Client) -> None:
+    page = await client.get("/notes/trash")
+    emptied = await client.post("/notes/trash/empty", {"csrf_token": "x"})
+
+    assert page.status == 303 and page.headers["location"] == "/login"
+    assert emptied.status in (302, 303, 403)

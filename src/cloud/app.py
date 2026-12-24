@@ -34,6 +34,7 @@ from cloud.modules.identity.oidc import routes as oidc_routes
 from cloud.modules.identity.oidc import signing_keys
 from cloud.modules.notes import folder_routes as notes_folder_routes
 from cloud.modules.notes import routes as notes_routes
+from cloud.modules.notes import service as notes_service
 
 # Forms here are small; anything larger is refused (413) before it is parsed.
 # Uploads (drive, photos) will get their own limit on their own routes.
@@ -92,7 +93,14 @@ def create_app(config: Config) -> Starlette:
                 await check_schema_version(conn, SCHEMA_VERSION)
             await passwords.prewarm()
             cleanup = asyncio.create_task(
-                run_daily(pool, [purge_old_events, identity_cleanup.purge_expired])
+                run_daily(
+                    pool,
+                    [
+                        purge_old_events,
+                        identity_cleanup.purge_expired,
+                        notes_service.purge_old_trash,
+                    ],
+                )
             )
             yield {
                 "db_pool": pool,

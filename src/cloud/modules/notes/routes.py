@@ -35,6 +35,8 @@ NAVIGATION = (ui.NavGroup(None, (ui.NavItem("/notes", "Notities", "notebook-pen"
 
 PAGE_SIZE = service.DEFAULT_PAGE_SIZE
 MAX_PAGE = 1000
+# The newest; more fits no page anyone reads, and the clean-up empties it.
+MAX_TRASH_SHOWN = 500
 # A part holds its text as UTF-8: at most four bytes a character.
 MAX_TEXT_PART = service.MAX_BODY_LENGTH * 4
 COPY_SUFFIX = " (conflictkopie)"
@@ -300,19 +302,54 @@ async def restore(request: Request) -> Response:
     if user is None:
         return screen.to_login()
     batch: uuid.UUID = request.path_params["batch"]
-    await web.checked_form(request, max_fields=1)
+    form = await web.checked_form(request, max_fields=2)
+    # From the trash page: back there. Only this one word: never a URL from
+    # the form, which would make this an open redirect.
+    back = screen.text(form, "back")
+    if back not in ("", "trash"):
+        raise HTTPException(status_code=400)
     try:
         async with screen.pool(request).connection() as conn:
-            back = await service.restore(conn, user.id, batch)
+            restored = await service.restore(conn, user.id, batch)
     except NoteNotFoundError, FolderNotFoundError:
         raise HTTPException(status_code=404) from None
     except NameTakenError:
         return screen.json({"error": NOT_RESTORED}, 400)
-    kind = "" if isinstance(back, Note) else "folders/"
-    url = f"/notes/{kind}{back.id}"
+    kind = "" if isinstance(restored, Note) else "folders/"
+    url = "/notes/trash" if back else f"/notes/{kind}{restored.id}"
     if screen.wants_json(request):
         return screen.json({"url": url})
     return RedirectResponse(url, status_code=303)
+
+
+async def trash_page(request: Request) -> Response:
+    """What is in the trash, to put back; and to empty it."""
+    user = current_user(request)
+    if user is None:
+        return screen.to_login()
+    async with screen.pool(request).connection() as conn:
+        batches = await service.trash(conn, user.id)
+        tree = await service.tree(conn, user.id)
+    context = {
+        "batches": batches[:MAX_TRASH_SHOWN],
+        "more": len(batches) > MAX_TRASH_SHOWN,
+        "trash_days": service.TRASH_DAYS,
+        "in_trash": True,
+    }
+    return screen.render(request, "notes_trash.html", context, tree)
+
+
+async def empty_trash(request: Request) -> Response:
+    """All of it, gone for good; the page asks first (a popover)."""
+    user = current_user(request)
+    if user is None:
+        return screen.to_login()
+    await web.checked_form(request, max_fields=1)
+    async with screen.pool(request).connection() as conn:
+        await service.empty_trash(conn, user.id)
+    if screen.wants_json(request):
+        return screen.json({})
+    return RedirectResponse("/notes/trash", status_code=303)
 
 
 async def rename(request: Request) -> Response:
@@ -654,6 +691,8 @@ routes: list[BaseRoute] = [
     Route("/notes/{note_id:uuid}/link", follow_link, methods=["GET"]),
     Route("/notes/{note_id:uuid}/favourite", favourite, methods=["POST"]),
     Route("/notes/favourites/order", order_favourites, methods=["POST"]),
+    Route("/notes/trash", trash_page, methods=["GET"]),
+    Route("/notes/trash/empty", empty_trash, methods=["POST"]),
     Route("/notes/trash/{batch:uuid}/restore", restore, methods=["POST"]),
     # The editor and the CodeMirror it uses; StaticFiles refuses paths
     # outside the folder.
