@@ -3,11 +3,17 @@
 {% block title %}Notities{% endblock %}
 {% block pane %}
   <header class="page-header">
-    <h1>{{ "Zoekresultaten" if query else "Recent gewijzigd" }}</h1>
-    <p class="page-intro">Je eigen notities. Alleen jij kunt ze zien.</p>
+    {% if tag %}
+      <h1>#{{ tag }}</h1>
+      <p class="page-intro">Je notities met deze tag, of een tag eronder.</p>
+    {% else %}
+      <h1>{{ "Zoekresultaten" if query else "Recent gewijzigd" }}</h1>
+      <p class="page-intro">Je eigen notities. Alleen jij kunt ze zien.</p>
+    {% endif %}
   </header>
-  {#- Paging links keep the search. -#}
-  {% set page_link = "/notes?" ~ ({"q": query}|urlencode ~ "&" if query else "") ~ "page=" %}
+  {#- Paging links keep the tag or the search. -#}
+  {% set kept = {"tag": tag} if tag else ({"q": query} if query else {}) %}
+  {% set page_link = "/notes?" ~ (kept|urlencode ~ "&" if kept else "") ~ "page=" %}
   {% if notes %}
     <section class="card">
       <ul class="item-list">
@@ -25,6 +31,8 @@
         {% if has_next %}<a class="button button-secondary" href="{{ page_link }}{{ page_number + 1 }}">Volgende</a>{% endif %}
       </nav>
     {% endif %}
+  {% elif tag %}
+    {% call empty() %}Geen notities met deze tag.{% endcall %}
   {% elif query %}
     {% call empty() %}Niets gevonden voor deze zoekopdracht.{% endcall %}
   {% elif page_number == 1 %}

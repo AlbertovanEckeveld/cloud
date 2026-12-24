@@ -12,7 +12,6 @@ from cloud.modules.identity.models import User
 from cloud.modules.notes import service
 from cloud.modules.notes.errors import (
     FolderConflictError,
-    FolderNotEmptyError,
     FolderNotFoundError,
     InvalidMoveError,
     InvalidNoteError,
@@ -163,12 +162,16 @@ async def test_a_note_moves_between_folders(db: Conn, alice: User) -> None:
     work = await service.create_folder(db, alice.id, name="Werk")
     note = await service.create_note(db, alice.id, title="Plan", body="")
 
-    moved = await service.move_note(
-        db, alice.id, note.id, base_revision=note.revision, folder_id=work.id
-    )
-    back = await service.move_note(
-        db, alice.id, note.id, base_revision=moved.revision, folder_id=None
-    )
+    moved = (
+        await service.move_note(
+            db, alice.id, note.id, base_revision=note.revision, folder_id=work.id
+        )
+    ).item
+    back = (
+        await service.move_note(
+            db, alice.id, note.id, base_revision=moved.revision, folder_id=None
+        )
+    ).item
 
     assert moved.folder_id == work.id
     assert back.folder_id is None
@@ -253,9 +256,11 @@ async def test_the_database_keeps_folders_to_their_owner(
 async def test_a_folder_is_renamed(db: Conn, alice: User) -> None:
     folder = await service.create_folder(db, alice.id, name="Werk")
 
-    renamed = await service.rename_folder(
-        db, alice.id, folder.id, base_revision=folder.revision, name="Kantoor"
-    )
+    renamed = (
+        await service.rename_folder(
+            db, alice.id, folder.id, base_revision=folder.revision, name="Kantoor"
+        )
+    ).item
 
     assert renamed.name == "Kantoor"
     with pytest.raises(FolderConflictError) as conflict:
@@ -327,31 +332,6 @@ async def test_the_tree_has_a_maximum_depth(db: Conn, alice: User) -> None:
 # --- deleting folders --------------------------------------------------------------
 
 
-async def test_only_an_empty_folder_is_deleted(db: Conn, alice: User) -> None:
-    with_note = await service.create_folder(db, alice.id, name="Met notitie")
-    await service.create_note(
-        db, alice.id, title="Plan", body="", folder_id=with_note.id
-    )
-    with_folder = await service.create_folder(db, alice.id, name="Met map")
-    await service.create_folder(db, alice.id, name="Kind", parent_id=with_folder.id)
-    empty = await service.create_folder(db, alice.id, name="Leeg")
-
-    for folder in (with_note, with_folder):
-        with pytest.raises(FolderNotEmptyError):
-            await service.delete_folder(
-                db, alice.id, folder.id, base_revision=folder.revision
-            )
-    await service.delete_folder(db, alice.id, empty.id, base_revision=empty.revision)
-
-    with pytest.raises(FolderNotFoundError):
-        await service.get_folder(db, alice.id, empty.id)
-    cursor = await db.execute(
-        "SELECT name, deleted_at IS NOT NULL FROM note_folders WHERE id = %s",
-        [empty.id],
-    )
-    assert await cursor.fetchone() == ("", True)  # a tombstone, without its name
-
-
 async def test_a_delete_on_an_old_revision_is_a_conflict(db: Conn, alice: User) -> None:
     folder = await service.create_folder(db, alice.id, name="Werk")
     await service.rename_folder(
@@ -385,12 +365,16 @@ async def test_there_are_limits(
 async def test_folder_changes_are_audited_without_names(db: Conn, alice: User) -> None:
     folder = await service.create_folder(db, alice.id, name="Dagboek")
     other = await service.create_folder(db, alice.id, name="Ander")
-    folder = await service.rename_folder(
-        db, alice.id, folder.id, base_revision=folder.revision, name="Privé"
-    )
-    folder = await service.move_folder(
-        db, alice.id, folder.id, base_revision=folder.revision, parent_id=other.id
-    )
+    folder = (
+        await service.rename_folder(
+            db, alice.id, folder.id, base_revision=folder.revision, name="Privé"
+        )
+    ).item
+    folder = (
+        await service.move_folder(
+            db, alice.id, folder.id, base_revision=folder.revision, parent_id=other.id
+        )
+    ).item
     await service.delete_folder(db, alice.id, folder.id, base_revision=folder.revision)
 
     cursor = await db.execute(

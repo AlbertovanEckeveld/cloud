@@ -19,17 +19,26 @@ function start(nav) {
   const currentNote = editing ? editing.action.split("/").pop() : null;
   const menu = contextMenu();
   let statusTimer = null;
+  // A message for after a reload, which would otherwise wipe it; and after
+  // a delete, the batch to take out of the trash again (N4e).
+  const CARRIED = "notes:status";
+  const CARRIED_UNDO = "notes:undo";
 
   // --- small helpers ------------------------------------------------------
 
   class Problem extends Error {}
 
-  const say = (text, kind = "") => {
+  const say = (text, kind = "", undo = null) => {
     status.textContent = text; // textContent: never parsed as HTML
     status.dataset.kind = kind;
+    if (undo) {
+      const again = button("Ongedaan maken", "status-action");
+      again.addEventListener("click", () => restore(undo));
+      status.append(" ", again);
+    }
     clearTimeout(statusTimer);
     if (text) {
-      statusTimer = setTimeout(() => say(""), 6000);
+      statusTimer = setTimeout(() => say(""), undo ? 15000 : 6000);
     }
   };
 
@@ -37,8 +46,15 @@ function start(nav) {
     const body = new FormData();
     body.set("csrf_token", csrf);
     for (const [name, value] of Object.entries(fields)) {
-      body.set(name, value);
+      // A list is the same field repeated, in its order.
+      for (const one of Array.isArray(value) ? value : [value]) {
+        body.append(name, one);
+      }
     }
+    return send(url, body);
+  }
+
+  async function send(url, body) {
     const response = await fetch(url, {
       method: "POST",
       body,
@@ -57,6 +73,9 @@ function start(nav) {
     }
     if (response.status === 403) {
       throw new Problem("Je sessie is verlopen. Laad de pagina opnieuw.");
+    }
+    if (response.status === 413 && !answer.error) {
+      throw new Problem("Dit bestand is te groot."); // refused before it was read
     }
     throw new Problem(answer.error || "Dat lukte niet.");
   }
@@ -96,8 +115,16 @@ function start(nav) {
 
   // --- after a change: show the new tree ----------------------------------
 
-  async function refresh(changed) {
-    if (!editing || changed === currentNote) {
+  // `relinked`: other notes whose [[links]] the change rewrote (ADR-0006).
+  async function refresh(changed, relinked = []) {
+    const note = relinked.length === 1
+      ? "De links in 1 andere notitie zijn bijgewerkt."
+      : `De links in ${relinked.length} andere notities zijn bijgewerkt.`;
+    if (relinked.length) {
+      sessionStorage.setItem(CARRIED, note);
+    }
+    // Its text changed on the server: the editor would hold the old one.
+    if (!editing || changed === currentNote || relinked.includes(currentNote)) {
       // A list or folder page shows the change too; the editor has saved.
       location.reload();
       return;
@@ -113,7 +140,8 @@ function start(nav) {
     const open = [...nav.querySelectorAll("details[open] > summary")].map(
       (summary) => summary.dataset.id,
     );
-    for (const selector of ["nav.tree", ".breadcrumb", ".tree-header"]) {
+    const parts = ["nav.tree", ".breadcrumb", ".tree-header", "nav.tag-section", "nav.favourites"];
+    for (const selector of parts) {
       const fresh = page.querySelector(selector);
       const old = document.querySelector(selector);
       if (fresh && old) {
@@ -127,6 +155,17 @@ function start(nav) {
       }
     }
     decorate();
+    sayCarried();
+  }
+
+  function sayCarried() {
+    const carried = sessionStorage.getItem(CARRIED);
+    const undo = sessionStorage.getItem(CARRIED_UNDO);
+    sessionStorage.removeItem(CARRIED_UNDO);
+    if (carried) {
+      sessionStorage.removeItem(CARRIED);
+      say(carried, "", undo);
+    }
   }
 
   // --- the actions --------------------------------------------------------
@@ -148,19 +187,26 @@ function start(nav) {
     }
   }
 
+  // Into the trash, without asking first: "Ongedaan maken" takes it out.
   function remove(item) {
     const { kind, id, name } = info(item);
-    if (kind === "note" && !confirm(`"${name}" verwijderen? Dit kan niet ongedaan worden.`)) {
-      return;
-    }
+    // What is open here, if it goes too: this note, or a folder (in) this one.
+    const inside = (target) =>
+      target === id ||
+      (kind === "folder" &&
+        item.closest("details").querySelector(`[data-id="${CSS.escape(target)}"]`) !== null);
+    const openFolder = location.pathname.match(/^\/notes\/folders\/([^/]+)$/);
     act(async () => {
-      if (id === currentNote && !(await saveEditor())) {
+      if (currentNote && inside(currentNote) && !(await saveEditor())) {
         return;
       }
       const revision = item.dataset.revision; // after the editor's save
       const url = kind === "note" ? `/notes/${id}/delete` : `/notes/folders/${id}/delete`;
-      await post(url, { revision });
-      const gone = id === currentNote || location.pathname === `/notes/folders/${id}`;
+      const { trash } = await post(url, { revision });
+      const what = kind === "note" ? `"${name}"` : `De map "${name}"`;
+      sessionStorage.setItem(CARRIED, `${what} staat in de prullenbak.`);
+      sessionStorage.setItem(CARRIED_UNDO, trash);
+      const gone = (currentNote && inside(currentNote)) || (openFolder && inside(openFolder[1]));
       if (gone) {
         location.assign("/notes");
       } else {
@@ -169,22 +215,81 @@ function start(nav) {
     });
   }
 
+  function restore(batch) {
+    act(async () => {
+      say("");
+      await post(`/notes/trash/${encodeURIComponent(batch)}/restore`, {});
+      sessionStorage.setItem(CARRIED, "Teruggezet.");
+      await refresh(null);
+    });
+  }
+
+  // On or off: the server answers with how it is now (N4d).
+  const starred = (id) =>
+    document.querySelector(`nav.favourites [data-id="${CSS.escape(id)}"]`) !== null;
+
+  function favourite(id, on) {
+    act(async () => {
+      await post(`/notes/${id}/favourite`, { on: on ? "1" : "0" });
+      await refresh(null);
+    });
+  }
+
+  // A new order (N4d-2). Refused (409): someone added or took off a
+  // favourite elsewhere; then the list as it is now, with why.
+  const favouriteIds = () =>
+    [...document.querySelectorAll("nav.favourites .favourite-item")].map(
+      (item) => item.dataset.id,
+    );
+
+  function putInOrder(ids) {
+    const list = document.querySelector("nav.favourites .favourite-list");
+    for (const id of ids) {
+      const item = list.querySelector(`[data-id="${CSS.escape(id)}"]`);
+      if (item) {
+        list.append(item.parentElement);
+      }
+    }
+  }
+
+  function orderFavourites(ids) {
+    act(async () => {
+      try {
+        await post("/notes/favourites/order", { note_id: ids });
+      } catch (error) {
+        if (!(error instanceof Problem)) {
+          throw error;
+        }
+        sessionStorage.setItem(CARRIED, error.message);
+        await refresh(null);
+      }
+    });
+  }
+
+  function stepFavourite(item, step) {
+    const ids = favouriteIds();
+    const from = ids.indexOf(item.dataset.id);
+    const to = from + step;
+    [ids[from], ids[to]] = [ids[to], ids[from]];
+    putInOrder(ids);
+    orderFavourites(ids);
+  }
+
   function move(item, folderId) {
     const { kind, id } = info(item);
     if (folderId === folderOf(item) || folderId === id) {
       return;
     }
     act(async () => {
-      if (id === currentNote && !(await saveEditor())) {
+      // Always: links in the open note may be rewritten too.
+      if (!(await saveEditor())) {
         return;
       }
       const revision = item.dataset.revision;
-      if (kind === "note") {
-        await post(`/notes/${id}/move`, { revision, folder_id: folderId });
-      } else {
-        await post(`/notes/folders/${id}/move`, { revision, parent_id: folderId });
-      }
-      await refresh(id);
+      const answer = kind === "note"
+        ? await post(`/notes/${id}/move`, { revision, folder_id: folderId })
+        : await post(`/notes/folders/${id}/move`, { revision, parent_id: folderId });
+      await refresh(id, answer.relinked);
     });
   }
 
@@ -232,21 +337,21 @@ function start(nav) {
         return;
       }
       act(async () => {
+        let answer;
         try {
-          if (id === currentNote && !(await saveEditor())) {
+          // Always: links in the open note may be rewritten too.
+          if (!(await saveEditor())) {
             throw new Problem("Sla eerst je tekst op.");
           }
           const revision = item.dataset.revision;
-          if (kind === "note") {
-            await post(`/notes/${id}/rename`, { revision, title: newName });
-          } else {
-            await post(`/notes/folders/${id}/rename`, { revision, name: newName });
-          }
+          answer = kind === "note"
+            ? await post(`/notes/${id}/rename`, { revision, title: newName })
+            : await post(`/notes/folders/${id}/rename`, { revision, name: newName });
         } catch (error) {
           retry();
           throw error;
         }
-        await refresh(id);
+        await refresh(id, answer.relinked);
       });
     });
     label.hidden = true;
@@ -365,9 +470,25 @@ function start(nav) {
         ["Verwijderen", "trash", () => remove(item), "Del", "danger"],
       ];
     }
+    const id = item.dataset.id;
+    const on = starred(id);
+    if (item.matches(".favourite-item")) {
+      // Without a mouse to drag with (a touch screen, the keyboard).
+      const ids = favouriteIds();
+      const place = ids.indexOf(id);
+      return [
+        ["Openen", "file-text", () => open(item)],
+        ["Openen in nieuw tabblad", "external-link", () => open(item, true)],
+        null,
+        place > 0 && ["Omhoog", "arrow-up", () => stepFavourite(item, -1)],
+        place < ids.length - 1 && ["Omlaag", "arrow-down", () => stepFavourite(item, 1)],
+        ["Uit favorieten", "star", () => favourite(id, false)],
+      ].filter((entry) => entry !== false);
+    }
     return [
       ["Openen", "file-text", () => open(item)],
       ["Openen in nieuw tabblad", "external-link", () => open(item, true)],
+      [on ? "Uit favorieten" : "Aan favorieten toevoegen", "star", () => favourite(id, !on)],
       null,
       ["Naam wijzigen", "pencil", () => rename(item), "F2"],
       ["Verplaatsen naar…", "folder-input", () => moveDialog(item)],
@@ -475,7 +596,7 @@ function start(nav) {
       return; // the browser's own menu, to paste a name and the like
     }
     event.preventDefault();
-    const item = itemOf(event.target);
+    const item = event.target.closest(".favourite-item") || itemOf(event.target);
     let { clientX: x, clientY: y } = event;
     if (x === 0 && y === 0) {
       // From the keyboard (Shift+F10, the menu key): under the item.
@@ -498,6 +619,15 @@ function start(nav) {
     }
     if (event.target.closest(".tree-input")) {
       event.preventDefault(); // typing a name, not opening the note
+    }
+  });
+  // The favourites above the tree: their own ⋯ (they are not renamed).
+  nav.parentElement.addEventListener("click", (event) => {
+    const more = event.target.closest("nav.favourites .tree-more");
+    if (more) {
+      event.preventDefault();
+      const box = more.getBoundingClientRect();
+      showMenu(more.closest(".favourite-item"), box.left, box.bottom, more);
     }
   });
   nav.addEventListener("dblclick", (event) => {
@@ -594,7 +724,95 @@ function start(nav) {
     clearTimeout(openTimer);
   });
 
+  // --- dragging favourites into an order of one's own (N4d-2) -----------------
+
+  // Shown while dragging: the item moves between the others. Let go outside
+  // the list, or Escape, and it goes back to where it was.
+  const side = document.querySelector("nav.favourites");
+  const FAVOURITE_TYPE = "application/x-cloud-notes-favourite";
+  let draggedFavourite = null; // its <li>
+  let orderBefore = null;
+
+  side?.addEventListener("dragstart", (event) => {
+    const item = event.target.closest(".favourite-item");
+    if (!item) {
+      return;
+    }
+    draggedFavourite = item.parentElement;
+    orderBefore = favouriteIds();
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData(FAVOURITE_TYPE, item.dataset.id);
+    draggedFavourite.classList.add("dragging");
+  });
+  side?.addEventListener("dragover", (event) => {
+    if (!draggedFavourite) {
+      return;
+    }
+    event.preventDefault(); // anywhere in the list: also between items
+    event.dataTransfer.dropEffect = "move";
+    const over = event.target.closest(".favourite-list > li");
+    if (!over || over === draggedFavourite) {
+      return;
+    }
+    const box = over.getBoundingClientRect();
+    const below = event.clientY > box.top + box.height / 2;
+    over.parentElement.insertBefore(draggedFavourite, below ? over.nextSibling : over);
+  });
+  side?.addEventListener("drop", (event) => {
+    if (!draggedFavourite) {
+      return;
+    }
+    event.preventDefault();
+    const before = orderBefore;
+    orderBefore = null; // dropped: dragend keeps this order
+    const ids = favouriteIds();
+    if (ids.join() !== before.join()) {
+      orderFavourites(ids);
+    }
+  });
+  side?.addEventListener("dragend", () => {
+    if (orderBefore) {
+      putInOrder(orderBefore);
+    }
+    draggedFavourite?.classList.remove("dragging");
+    draggedFavourite = null;
+    orderBefore = null;
+  });
+
   // --- buttons elsewhere on the page --------------------------------------
+
+  // A file for the open note (N5a): sent as soon as one is chosen, after the
+  // editor saved; an error is said here instead of on a bare error page.
+  const attach = document.querySelector("#note-menu form.attachment-form");
+  attach?.querySelector("input[type=file]").addEventListener("change", () => {
+    attach.requestSubmit();
+  });
+  attach?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    document.getElementById("note-menu").hidePopover();
+    act(async () => {
+      if (!(await saveEditor())) {
+        return;
+      }
+      say("Bezig met uploaden…");
+      const { name } = await send(attach.action, new FormData(attach));
+      sessionStorage.setItem(CARRIED, `"${name}" is toegevoegd.`);
+      location.reload(); // the list of attachments below the note
+    });
+  });
+
+  // The note's own ⋯ menu on its page: the same delete, with its undo.
+  const deleteForm = document.querySelector('#note-menu form[action$="/delete"]');
+  deleteForm?.addEventListener("submit", (event) => {
+    const item = nav.querySelector(
+      `.tree-item[data-kind="note"][data-id="${CSS.escape(currentNote || "")}"]`,
+    );
+    if (item) {
+      event.preventDefault();
+      document.getElementById("note-menu").hidePopover();
+      remove(item);
+    }
+  });
 
   // Delegated: the tree's header is replaced after a change.
   document.addEventListener("click", (event) => {
@@ -610,8 +828,8 @@ function start(nav) {
     for (const add of document.querySelectorAll("[data-action=new-folder]")) {
       add.hidden = false; // only with this script does it work
     }
-    for (const item of nav.querySelectorAll(".tree-item")) {
-      item.draggable = true;
+    for (const item of document.querySelectorAll("nav.tree .tree-item, .favourite-item")) {
+      item.draggable = true; // a favourite only within its own list
       if (!item.querySelector(".tree-more")) {
         // For the pointer only: the keyboard has Shift+F10 and the menu key.
         const more = document.createElement("span");
@@ -624,6 +842,15 @@ function start(nav) {
     }
   }
   decorate();
+  sayCarried();
+
+  // The editor saved a new title, and links to it elsewhere were rewritten:
+  // the tree takes their new revisions, so its next change is not refused.
+  // The editor saved other tags: the "Tags" below counts again.
+  document.addEventListener("notes:tagged", () => act(() => refresh(null)));
+  document.addEventListener("notes:relinked", (event) => {
+    act(() => refresh(null, event.detail.relinked));
+  });
 }
 
 // --- building blocks ---------------------------------------------------------

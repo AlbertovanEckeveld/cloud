@@ -13,6 +13,7 @@ Titles and names are compared in lower case, as their unique index does.
 
 import re
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -22,6 +23,10 @@ MAX_TARGET_LENGTH = 400  # as note_links allows; longer is no link
 MAX_LINKS = 500  # a bound on what one save stores
 MAX_WRITTEN_LENGTH = 1000  # what is between [[ and ]], alias included
 
+# One line, without brackets; the alias (group 2) may be empty. Bounded, so
+# a long line of [[ is never searched far. Not after "!": ![[name]] is an
+# attachment (N5b), never a link to a note.
+WIKILINK = re.compile(r"(?<!!)\[\[([^\[\]|\n]{1,1000})(?:\|([^\[\]\n]{0,1000}))?\]\]")
 # A heading (#Kop) or block (^blok) inside the note still names the note.
 _ANCHOR = re.compile(r"[#^]")
 # What no title or folder name can hold: such a link can name nothing.
@@ -57,6 +62,32 @@ def title_of(target: str) -> str:
     return _ANCHOR.split(target, maxsplit=1)[0].split("/")[-1].strip()
 
 
+# For each key, what a link with it is to be written as now; None: as it is.
+type NewName = Callable[[str], str | None]
+
+
+def rewrite(body: str, code_lines: set[int], new_name: NewName) -> str:
+    """The text with links renamed; heading, block and alias stay.
+
+    Lines in `code_lines` (counted from 0) are code: never changed.
+    """
+    lines = body.split("\n")
+    for number, line in enumerate(lines):
+        if number not in code_lines and "[[" in line:
+            lines[number] = WIKILINK.sub(lambda found: _renamed(found, new_name), line)
+    return "\n".join(lines)
+
+
+def _renamed(found: re.Match[str], new_name: NewName) -> str:
+    written, alias = found.group(1), found.group(2)
+    key = normalize(written)
+    name = None if key is None else new_name(key)
+    if name is None:
+        return found.group(0)
+    anchor = written[len(_ANCHOR.split(written, maxsplit=1)[0]) :]  # "#Kop" or ""
+    return f"[[{name}{anchor}{'' if alias is None else '|' + alias}]]"
+
+
 class Resolver:
     """Finds notes in one user's tree; built once per page."""
 
@@ -65,7 +96,9 @@ class Resolver:
         self._by_path: dict[str, list[uuid.UUID]] = {}
         self._folders: dict[str, list[uuid.UUID]] = {}
         self._keys: dict[uuid.UUID, tuple[str, ...]] = {}
-        self._add(tree.folders, tree.notes, None, "")
+        self._names: dict[uuid.UUID, tuple[str, str]] = {}  # title, path
+        self._under: dict[uuid.UUID, list[uuid.UUID]] = {}
+        self._add(tree.folders, tree.notes, ())
 
     def resolve(self, key: str, from_folder: uuid.UUID | None) -> Resolution:
         """The note `key` names, seen from a note in `from_folder`."""
@@ -85,6 +118,21 @@ class Resolver:
         """Every key a link to this note could be stored by."""
         return self._keys.get(note_id, ())
 
+    def link_to(self, note_id: uuid.UUID, from_folder: uuid.UUID | None) -> str | None:
+        """The shortest link to a note, from `from_folder`: its title if
+        that names it, else its path. None if there is no such note."""
+        names = self._names.get(note_id)
+        if names is None:
+            return None
+        for name in names:
+            if self.resolve(name.lower(), from_folder).note_id == note_id:
+                return name
+        return None
+
+    def notes_under(self, folder_id: uuid.UUID) -> tuple[uuid.UUID, ...]:
+        """Every note in a folder, or in a folder below it."""
+        return tuple(self._under.get(folder_id, ()))
+
     def _resolve_path(self, key: str) -> Resolution:
         found = self._by_path.get(key, [])
         if len(found) == 1:
@@ -100,16 +148,19 @@ class Resolver:
         self,
         folders: tuple[FolderNode, ...],
         notes: tuple[NoteSummary, ...],
-        folder_id: uuid.UUID | None,
-        prefix: str,
+        above: tuple[FolderNode, ...],  # the top first
     ) -> None:
+        folder_id = above[-1].folder.id if above else None
+        prefix = "".join(node.folder.name + "/" for node in above)
         for note in notes:
-            title = note.title.lower()
-            path = prefix + title
+            title, path = note.title.lower(), (prefix + note.title).lower()
             self._by_title.setdefault(title, []).append((note.id, folder_id))
             self._by_path.setdefault(path, []).append(note.id)
             self._keys[note.id] = (title,) if path == title else (title, path)
+            self._names[note.id] = (note.title, prefix + note.title)
+            for node in above:
+                self._under.setdefault(node.folder.id, []).append(note.id)
         for node in folders:
-            path = prefix + node.folder.name.lower()
+            path = (prefix + node.folder.name).lower()
             self._folders.setdefault(path, []).append(node.folder.id)
-            self._add(node.folders, node.notes, node.folder.id, path + "/")
+            self._add(node.folders, node.notes, (*above, node))

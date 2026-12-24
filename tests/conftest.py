@@ -13,7 +13,7 @@ from psycopg.rows import TupleRow
 from starlette.applications import Starlette
 
 from cloud.app import create_app
-from cloud.core.config import Environment, Secret
+from cloud.core.config import ConfigError, Environment, Secret, StorageConfig
 from cloud.core.db import Pool, create_pool, open_pool
 from cloud.core.migrations import main as run_migrations
 from cloud.modules.identity.accounts import passwords
@@ -22,6 +22,11 @@ from cloud.modules.identity.mfa import repo as mfa_repo
 from config_support import make_config
 from db_support import UnsafeTestDatabaseError, load_test_database_url
 from identity_support import seed_user
+from storage_support import (
+    create_test_buckets,
+    storage_config_for_tests,
+    storage_for_tests,
+)
 from web_support import PASSWORD, Client
 
 MIGRATIONS_DIR = Path(__file__).parent.parent / "migrations"
@@ -100,9 +105,21 @@ def restore_logging() -> Iterator[None]:
 # --- the real app, with committed data (for HTTP tests) ------------------
 
 
+@pytest.fixture(scope="session")
+def test_storage_config() -> StorageConfig:
+    """The real RustFS, in buckets ending in -test (made here, once)."""
+    # Fail, never skip: a skipped test looks green while testing nothing.
+    try:
+        config = storage_config_for_tests(os.environ)
+    except ConfigError as error:
+        pytest.fail(f"{error} (see .env.example)")
+    create_test_buckets(config)
+    return config
+
+
 @pytest_asyncio.fixture
 async def app_state(
-    migrated_database: Secret,
+    migrated_database: Secret, test_storage_config: StorageConfig
 ) -> AsyncIterator[tuple[Starlette, Mapping[str, object]]]:
     config = make_config(migrated_database, environment=Environment.DEVELOPMENT)
     # Every test here logs in from 127.0.0.1 and commits; without a clean
@@ -110,7 +127,7 @@ async def app_state(
     async with await AsyncConnection.connect(migrated_database.reveal()) as conn:
         await conn.execute("DELETE FROM login_failures")
         await conn.commit()
-    app = create_app(config)
+    app = create_app(config, storage_for_tests(test_storage_config))
     async with app.router.lifespan_context(app) as state:
         assert state is not None
         yield app, state

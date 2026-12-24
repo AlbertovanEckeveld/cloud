@@ -43,6 +43,8 @@ eigen site toe, en niets inline (ADR-0004).
   gewoon formulier mee; `editor.js` vervangt het tekstvak door de editor.
   Lezen en opslaan werken dus ook zonder script.
 - **Opslaan gaat vanzelf**, een seconde na de laatste toets.
+  - De titel pas bij het verlaten van het veld of Enter: een nieuwe titel
+    herschrijft links in andere notities (ADR-0006), en dat één keer.
   - Naar dezelfde route als het formulier, met dezelfde CSRF-controle en
     validatie. Met `Accept: application/json` antwoordt de server met JSON
     in plaats van een redirect.
