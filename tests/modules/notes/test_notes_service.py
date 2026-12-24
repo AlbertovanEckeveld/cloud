@@ -149,9 +149,7 @@ async def test_a_delete_on_an_old_revision_is_a_conflict(db: Conn, alice: User) 
 # --- delete --------------------------------------------------------------------
 
 
-async def test_a_deleted_note_is_gone_but_leaves_a_tombstone(
-    db: Conn, alice: User
-) -> None:
+async def test_a_deleted_note_is_gone_into_the_trash(db: Conn, alice: User) -> None:
     note = await service.create_note(db, alice.id, title="geheim", body="inhoud")
 
     await service.delete_note(db, alice.id, note.id, base_revision=note.revision)
@@ -159,15 +157,15 @@ async def test_a_deleted_note_is_gone_but_leaves_a_tombstone(
     with pytest.raises(NoteNotFoundError):
         await service.get_note(db, alice.id, note.id)
     assert await service.list_notes(db, alice.id) == []
-    # The row stays, so an offline client hears of the deletion; the
-    # content does not.
+    # In the trash (N4e) with its content, until that is emptied; a new
+    # revision, so an offline client hears of it.
     cursor = await db.execute(
-        "SELECT title, body, deleted_at IS NOT NULL, revision FROM notes WHERE id = %s",
+        "SELECT title, body, trashed_at IS NOT NULL, revision FROM notes WHERE id = %s",
         [note.id],
     )
     row = await cursor.fetchone()
     assert row is not None
-    assert row[:3] == ("", "", True)
+    assert row[:3] == ("geheim", "inhoud", True)
     assert row[3] > note.revision
 
 

@@ -16,6 +16,7 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 from cloud.core import ui, web
 from cloud.core.auth import CurrentUser
 from cloud.core.db import Pool
+from cloud.core.storage import Storage
 from cloud.modules.notes import service
 from cloud.modules.notes.models import FolderNode, Tree
 
@@ -35,6 +36,20 @@ def to_login() -> Response:
 def pool(request: Request) -> Pool:
     db_pool: Pool = request.state.db_pool
     return db_pool
+
+
+def storage(request: Request) -> Storage:
+    store: Storage = request.state.storage
+    return store
+
+
+def size_text(size: int) -> str:
+    """For people: "512 B", "3,4 kB", "12,0 MB" (Dutch decimal comma)."""
+    if size < 1000:
+        return f"{size} B"
+    if size < 1_000_000:
+        return f"{size / 1000:.1f} kB".replace(".", ",")
+    return f"{size / 1_000_000:.1f} MB".replace(".", ",")
 
 
 async def tree_of(request: Request, user: CurrentUser) -> Tree:

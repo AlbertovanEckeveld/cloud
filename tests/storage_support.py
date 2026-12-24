@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator, Mapping
 import boto3
 
 from cloud.core import storage
-from cloud.core.config import StorageConfig, load_storage_config
+from cloud.core.config import Secret, StorageConfig, load_storage_config
 
 TEST_BUCKET_SUFFIX = "-test"
 
@@ -22,6 +22,17 @@ def storage_config_for_tests(environ: Mapping[str, str]) -> StorageConfig:
 def storage_for_tests(config: StorageConfig) -> storage.Storage:
     # The suffix is fixed here, not read from the environment: no setting
     # can point a test at a real bucket.
+    return storage.create_storage(config, bucket_suffix=TEST_BUCKET_SUFFIX)
+
+
+def storage_nowhere() -> storage.Storage:
+    """For an app whose test never stores anything: a client is made, but
+    nothing ever connects to this address (a closed port on localhost)."""
+    config = StorageConfig(
+        endpoint="http://127.0.0.1:9",
+        access_key=Secret("not-a-key"),
+        secret_key=Secret("not-a-key"),
+    )
     return storage.create_storage(config, bucket_suffix=TEST_BUCKET_SUFFIX)
 
 

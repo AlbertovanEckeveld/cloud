@@ -271,7 +271,7 @@ async def test_a_note_is_deleted_from_the_tree(client: Client, username: str) ->
     )
 
     assert response.status == 200
-    assert json.loads(response.body) == {}
+    assert set(json.loads(response.body)) == {"trash"}  # for "Ongedaan maken"
     assert (await client.get(f"/notes/{note}")).status == 404
 
 

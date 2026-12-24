@@ -140,8 +140,9 @@ async def test_a_deleted_note_is_no_favourite(db: Conn, alice: User) -> None:
     await service.delete_note(db, alice.id, plan.id, base_revision=plan.revision)
 
     assert await favourites(db, alice) == []
+    # In the trash (N4e): it is a favourite again when it comes back.
     [(_, _, gone)] = await rows(db, plan.id)
-    assert gone  # a tombstone, for sync
+    assert not gone
 
 
 async def test_favourites_are_ones_own(db: Conn, alice: User, bob: User) -> None:
