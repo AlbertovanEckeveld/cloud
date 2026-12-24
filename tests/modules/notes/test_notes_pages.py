@@ -107,7 +107,7 @@ async def test_a_note_is_shown_as_markdown(client: Client, username: str) -> Non
     page = await client.get(f"/notes/{note}?view=read")
 
     assert page.status == 200
-    assert b"<h2>Vandaag</h2>" in page.body
+    assert b'<h2 id="kop-vandaag">Vandaag</h2>' in page.body
     assert b'type="checkbox"' in page.body
     assert b"<textarea" not in page.body
     assert f'href="/notes/{note}"'.encode() in page.body  # back to editing
@@ -348,19 +348,19 @@ async def test_a_folder_moves(client: Client, username: str) -> None:
     assert f'href="/notes/folders/{work}"'.encode() in page.body
 
 
-async def test_only_an_empty_folder_is_deleted(client: Client, username: str) -> None:
+async def test_a_folder_is_deleted_with_what_is_in_it(
+    client: Client, username: str
+) -> None:
+    """Into the trash (N4e), so no longer only an empty folder."""
     await client.login(username)
     work = await new_folder(client, "Werk")
     await new_note(client, "Plan", folder=work)
-    empty = await new_folder(client, "Leeg")
 
-    refused = await folder_action(client, work, "delete")
-    deleted = await folder_action(client, empty, "delete")
+    deleted = await folder_action(client, work, "delete")
 
-    assert refused.status == 400
-    assert b"Deze map is niet leeg" in refused.body
     assert deleted.status == 200
-    assert (await client.get(f"/notes/folders/{empty}")).status == 404
+    assert (await client.get(f"/notes/folders/{work}")).status == 404
+    assert b"Plan" not in (await client.get("/notes")).body
 
 
 async def test_someone_elses_folder_does_not_exist(

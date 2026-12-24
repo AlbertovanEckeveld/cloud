@@ -12,7 +12,6 @@ from cloud.modules.identity.models import User
 from cloud.modules.notes import service
 from cloud.modules.notes.errors import (
     FolderConflictError,
-    FolderNotEmptyError,
     FolderNotFoundError,
     InvalidMoveError,
     InvalidNoteError,
@@ -331,31 +330,6 @@ async def test_the_tree_has_a_maximum_depth(db: Conn, alice: User) -> None:
 
 
 # --- deleting folders --------------------------------------------------------------
-
-
-async def test_only_an_empty_folder_is_deleted(db: Conn, alice: User) -> None:
-    with_note = await service.create_folder(db, alice.id, name="Met notitie")
-    await service.create_note(
-        db, alice.id, title="Plan", body="", folder_id=with_note.id
-    )
-    with_folder = await service.create_folder(db, alice.id, name="Met map")
-    await service.create_folder(db, alice.id, name="Kind", parent_id=with_folder.id)
-    empty = await service.create_folder(db, alice.id, name="Leeg")
-
-    for folder in (with_note, with_folder):
-        with pytest.raises(FolderNotEmptyError):
-            await service.delete_folder(
-                db, alice.id, folder.id, base_revision=folder.revision
-            )
-    await service.delete_folder(db, alice.id, empty.id, base_revision=empty.revision)
-
-    with pytest.raises(FolderNotFoundError):
-        await service.get_folder(db, alice.id, empty.id)
-    cursor = await db.execute(
-        "SELECT name, deleted_at IS NOT NULL FROM note_folders WHERE id = %s",
-        [empty.id],
-    )
-    assert await cursor.fetchone() == ("", True)  # a tombstone, without its name
 
 
 async def test_a_delete_on_an_old_revision_is_a_conflict(db: Conn, alice: User) -> None:

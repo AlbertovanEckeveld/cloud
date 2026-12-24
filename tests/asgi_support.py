@@ -1,7 +1,7 @@
 """Calls an ASGI app directly, so tests need no HTTP client dependency."""
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from starlette.types import ASGIApp, Message, Scope
 
@@ -14,6 +14,8 @@ class Response:
     # Kept apart: a response may set several cookies, and a dict of headers
     # would keep only the last Set-Cookie.
     set_cookies: list[str]
+    # Every header, in order: a dict keeps only the last of two with one name.
+    all_headers: list[tuple[str, str]] = field(default_factory=list)
 
 
 async def call(
@@ -72,4 +74,5 @@ async def call(
         headers=dict(raw_headers),
         body=b"".join(m.get("body", b"") for m in chunks),
         set_cookies=[v for k, v in raw_headers if k == "set-cookie"],
+        all_headers=raw_headers,
     )
