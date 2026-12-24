@@ -355,6 +355,19 @@ async def test_the_note_lists_its_attachments(client: Client, username: str) -> 
     assert f'action="/notes/{plan}/attachments"'.encode() in page
 
 
+async def test_the_list_has_a_place_even_without_attachments(
+    client: Client, username: str
+) -> None:
+    """The editor fills it after a paste or a drop (N5c-2), without a reload."""
+    await client.login(username)
+    plan = await new_note(client)
+
+    page = (await client.get(f"/notes/{plan}")).body
+
+    assert b'<div id="attachments">' in page
+    assert b"attachments-heading" not in page
+
+
 async def test_a_deleted_attachment_is_gone(client: Client, username: str) -> None:
     await client.login(username)
     plan = await new_note(client)

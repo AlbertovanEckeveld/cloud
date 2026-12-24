@@ -295,6 +295,13 @@ wordt nooit stil overschreven.
     bestanden op, en elke weergave van een bestand is een `_read` in de
     audit. Na `![[` een lijst van de bijlagen, uit de lijst onder de
     notitie; Ctrl+klik of Alt+Enter opent er een in een nieuw tabblad.
+  - Een bestand plakken of slepen in de editor (N5c-2) maakt er een
+    bijlage van, via dezelfde route als het menu; daarna komt `![[naam]]`
+    op die plek, met de naam die de server gaf (bijv. "image (2).png"). De
+    plek schuift mee met wat er intussen getypt wordt. De lijst onder de
+    notitie (`#attachments`) wordt ververst zonder de pagina te herladen;
+    meldingen gaan naar de statusregel van de pagina (`notes:say`), zodat
+    een autosave ze niet meteen overschrijft. Geplakte tekst blijft tekst.
 - **Links in de editor** (N3b, `static/notes/editor-links.js`):
   - na `[[` een lijst van je notities. De titel alleen als de server de
     notitie daarmee vindt, anders het pad; de lijst komt uit de boom op de
