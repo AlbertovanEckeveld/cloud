@@ -276,6 +276,16 @@ wordt nooit stil overschreven.
   - Een bijlage van een notitie in de prullenbak is onzichtbaar, maar telt
     mee. Audit: `notes.attachment_added`, `_read` (elke download, zoals
     ADR-0005 vraagt) en `_deleted`, met alleen het id.
+- **`![[naam]]`** (N5b): een bijlage in de tekst, gezocht onder de bijlagen
+  van díe notitie (hoofdletters tellen niet). Een afbeelding wordt in de
+  leesweergave getoond (`<img class="embed">`, met `|tekst` als alt), een
+  ander bestand wordt een link, een onbekende naam toont als ontbrekend.
+  Een `[[link]]` met `!` ervoor is nooit een link naar een notitie: hij
+  telt niet als link en een hernoeming herschrijft hem niet.
+  - De editor toont alleen de naam (geen voorbeeld): zo haalt typen nooit
+    bestanden op, en elke weergave van een bestand is een `_read` in de
+    audit. Na `![[` een lijst van de bijlagen, uit de lijst onder de
+    notitie; Ctrl+klik of Alt+Enter opent er een in een nieuw tabblad.
 - **Links in de editor** (N3b, `static/notes/editor-links.js`):
   - na `[[` een lijst van je notities. De titel alleen als de server de
     notitie daarmee vindt, anders het pad; de lijst komt uit de boom op de

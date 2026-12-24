@@ -83,10 +83,12 @@
     <section class="backlinks attachments" aria-labelledby="attachments-heading">
       <h2 id="attachments-heading">Bijlagen ({{ attachments|length }})</h2>
       <ul>
-        {% for item, size in attachments %}
+        {% for item, size, image in attachments %}
           {% set url = "/notes/" ~ note.id ~ "/attachments/" ~ item.id %}
           <li>
-            <a href="{{ url }}">{{ icon("paperclip") }}{{ item.name }}</a>
+            {#- data-*: what the editor offers after ![[ (editor-embeds.js). -#}
+            <a href="{{ url }}" data-name="{{ item.name }}" data-image="{{ "true" if image else "false" }}">
+              {{- icon("paperclip") }}{{ item.name }}</a>
             <span class="item-meta">{{ size }}</span>
             <button class="icon-button" type="button" popovertarget="attachment-{{ item.id }}"
                     aria-label="{{ item.name }} verwijderen" title="Verwijderen">{{ icon("trash") }}</button>

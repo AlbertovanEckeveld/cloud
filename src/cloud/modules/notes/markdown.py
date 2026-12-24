@@ -6,7 +6,8 @@ the app. With the CSP as a second line, a note can never run a script.
 
 [[Links]] to other notes are a rule of our own: [[Titel]], [[Map/Titel]],
 each with an optional |alias. Which note a link names, `resolve` decides.
-So is #tag (tags.py): a link to the notes with that tag.
+So is #tag (tags.py): a link to the notes with that tag. And ![[name]]
+(N5b): an attachment of the note, which `embed` finds by its name.
 """
 
 import re
@@ -30,12 +31,24 @@ from cloud.modules.notes.links import Kind, Resolution
 
 type Resolve = Callable[[str], Resolution]
 
+
+@dataclass(frozen=True, slots=True)
+class Embedded:
+    url: str  # where the attachment is served (an app path)
+    image: bool  # shown inline; anything else is a link to the file
+
+
+type Embed = Callable[[str], Embedded | None]
+
 _SCHEME = re.compile(r"[a-z][a-z0-9+.\-]*:", re.IGNORECASE)
 _ALLOWED_SCHEMES = frozenset({"http:", "https:", "mailto:"})
 _EXTERNAL = re.compile(r"https?:", re.IGNORECASE)
 AMBIGUOUS = "Meer notities heten zo: schrijf [[Map/Titel]]."
 UNREACHABLE = "Die map bestaat niet."
 NOT_YET = "Bestaat nog niet: klik om hem te maken."
+NO_ATTACHMENT = "Deze notitie heeft geen bijlage met die naam."
+# As a [[link]], with a "!" in front: one line, no brackets, bounded.
+EMBED = re.compile(r"!\[\[([^\[\]|\n]{1,1000})(?:\|([^\[\]\n]{0,1000}))?\]\]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +130,42 @@ def _wikilink(state: StateInline, silent: bool) -> bool:
         }
     state.pos = found.end()
     return True
+
+
+def _embed(state: StateInline, silent: bool) -> bool:
+    if state.linkLevel > 0 or not state.src.startswith("![[", state.pos):
+        return False
+    found = EMBED.match(state.src, state.pos)
+    if found is None or not found.group(1).strip():
+        return False
+    if not silent:
+        token = state.push("embed", "", 0)
+        name = found.group(1).strip()
+        token.meta = {"name": name, "text": (found.group(2) or "").strip() or name}
+    state.pos = found.end()
+    return True
+
+
+def _render_embed(
+    renderer: RendererHTML,
+    tokens: Sequence[Token],
+    idx: int,
+    options: OptionsDict,
+    env: MutableMapping[str, object],
+) -> str:
+    meta = tokens[idx].meta
+    text = escapeHtml(meta["text"])
+    embed = env.get("embed")
+    if not callable(embed):
+        return escapeHtml(meta["name"])
+    found: Embedded | None = embed(meta["name"])
+    if found is None:
+        name = escapeHtml(meta["name"])
+        return f'<span class="embed-missing" title="{NO_ATTACHMENT}">{name}</span>'
+    url = escapeHtml(found.url)
+    if found.image:
+        return f'<img class="embed" src="{url}" alt="{text}">'
+    return f'<a class="embed-file" href="{url}">{text}</a>'
 
 
 def _render_wikilink(
@@ -233,6 +282,7 @@ _markdown = (
     .use(tasklists_plugin, enabled=False)  # checkboxes show, but do nothing
     .use(footnote_plugin)
 )
+_markdown.inline.ruler.before("image", "embed", _embed)
 _markdown.inline.ruler.before("link", "wikilink", _wikilink)
 _markdown.inline.ruler.before("link", "tag", _tag)
 _markdown.core.ruler.push("no_tags_in_headings", _no_tags_in_headings)
@@ -240,14 +290,18 @@ _markdown.core.ruler.push("heading_ids", _heading_ids)
 _markdown.add_render_rule("link_open", _link_open)
 _markdown.add_render_rule("wikilink", _render_wikilink)
 _markdown.add_render_rule("tag", _render_tag)
+_markdown.add_render_rule("embed", _render_embed)
 
 
-def render(text: str, resolve: Resolve | None = None) -> Markup:
+def render(
+    text: str, resolve: Resolve | None = None, embed: Embed | None = None
+) -> Markup:
     """The note as HTML; safe to insert as is, so marked as such.
 
-    Without `resolve`, a [[link]] is only its text.
+    Without `resolve`, a [[link]] is only its text; without `embed`, so is
+    an ![[attachment]].
     """
-    html = _markdown.render(text, {"resolve": resolve})
+    html = _markdown.render(text, {"resolve": resolve, "embed": embed})
     # Deliberately marked safe: raw HTML is off and every link is checked
     # above, so this is HTML made here, never HTML from the note itself.
     return Markup(html)  # noqa: S704  # nosec B704
