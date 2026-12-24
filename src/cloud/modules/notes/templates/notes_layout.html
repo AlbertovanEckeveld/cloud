@@ -48,7 +48,7 @@
       </nav>
       <nav class="tree" aria-label="Mappen en notities" data-csrf="{{ csrf_token }}">
         {% if tree.folders or tree.notes %}
-          {{ branch(tree.folders, tree.notes, opened, current) }}
+          {{ branch(tree.folders, tree.notes, opened, current, templates_folder) }}
         {% else %}
           <p class="item-meta tree-empty">Nog niets. Klik met de rechtermuisknop voor een nieuwe notitie of map.</p>
         {% endif %}

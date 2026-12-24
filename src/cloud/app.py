@@ -5,6 +5,7 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from typing import TypedDict
+from zoneinfo import ZoneInfo
 
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
@@ -51,6 +52,7 @@ class AppState(TypedDict):
     db_pool: Pool
     mfa_key: Secret
     public_origin: str
+    timezone: ZoneInfo  # "today" and "now" for everyone (Config.timezone)
     signing_keys: signing_keys.SigningKeys
     navigation: tuple[ui.NavGroup, ...]
     account_menu: ui.NavGroup
@@ -116,6 +118,7 @@ def create_app(config: Config, storage: Storage) -> Starlette:
                 "db_pool": pool,
                 "mfa_key": config.mfa_key,
                 "public_origin": config.public_origin,
+                "timezone": config.timezone,
                 "signing_keys": keys,
                 # The menu: each module's part, in this order.
                 "navigation": (

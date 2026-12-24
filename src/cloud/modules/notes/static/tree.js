@@ -23,6 +23,8 @@ function start(nav) {
   // a delete, the batch to take out of the trash again (N4e).
   const CARRIED = "notes:status";
   const CARRIED_UNDO = "notes:undo";
+  // A menu stays short: more templates than this, and the first ones show.
+  const MAX_TEMPLATES_SHOWN = 10;
 
   // --- small helpers ------------------------------------------------------
 
@@ -170,12 +172,34 @@ function start(nav) {
 
   // --- the actions --------------------------------------------------------
 
-  function newNote(folderId) {
+  // `templateId`: a template to start from (N6b); the server fills it in.
+  function newNote(folderId, templateId = "") {
     act(async () => {
       await saveEditor();
-      const answer = await post("/notes/new", { folder_id: folderId });
+      const fields = { folder_id: folderId };
+      if (templateId) {
+        fields.template = templateId;
+      }
+      const answer = await post("/notes/new", fields);
       location.assign(answer.url);
     });
+  }
+
+  // The templates, as the server marked them in the tree: one entry each.
+  function fromTemplates(folderId) {
+    const found = [...nav.querySelectorAll('a.tree-item[data-template="true"]')]
+      .slice(0, MAX_TEMPLATES_SHOWN);
+    if (!found.length) {
+      return [];
+    }
+    return [
+      null,
+      ...found.map((template) => [
+        `Uit sjabloon: ${template.dataset.name}`,
+        "file-plus",
+        () => newNote(folderId, template.dataset.id),
+      ]),
+    ];
   }
 
   function open(item, inNewTab = false) {
@@ -454,6 +478,7 @@ function start(nav) {
       return [
         ["Nieuwe notitie", "file-plus", () => newNote("")],
         ["Nieuwe map", "folder-plus", () => newFolder("")],
+        ...fromTemplates(""),
       ];
     }
     const kind = item.dataset.kind;
@@ -462,6 +487,7 @@ function start(nav) {
       return [
         ["Nieuwe notitie hierin", "file-plus", () => newNote(id)],
         ["Nieuwe map hierin", "folder-plus", () => newFolder(id)],
+        ...fromTemplates(id),
         null,
         ["Openen als pagina", "folder", () => open(item)],
         ["Naam wijzigen", "pencil", () => rename(item), "F2"],

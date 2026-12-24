@@ -319,6 +319,21 @@ wordt nooit stil overschreven.
     revisie, zoals elke wijziging: is de notitie intussen gewijzigd, dan
     gebeurt er niets. Geen script nodig. Audit: `notes.version_restored`,
     met alleen het id; bekijken wordt niet gelogd, zoals lezen.
+- **Sjablonen** (N6b): de notities direct in de map "Sjablonen" op het
+  hoogste niveau (hoofdletters tellen niet). Een sjabloon is een gewone
+  notitie: je bewerkt het zoals elke notitie, en zijn links en tags tellen
+  mee. Hernoem je de map, dan zijn het geen sjablonen meer.
+  - Het rechtermuismenu van een map of van de lege ruimte biedt ze aan
+    ("Uit sjabloon: …", hooguit 10). De server markeert ze in de boom
+    (`data-template`), zodat de regel op één plek staat.
+  - `POST /notes/new` met `template`: een nieuwe "Naamloos"-notitie met de
+    tekst van het sjabloon. De server controleert dat het een eigen sjabloon
+    is (anders 404).
+  - Alleen `{{titel}}`, `{{datum}}` (2026-03-07) en `{{tijd}}` (09:05)
+    worden vervangen, in één keer, als platte tekst: een sjabloon voert
+    nooit iets uit. Datum en tijd komen uit `CLOUD_TIMEZONE` (standaard
+    Europe/Amsterdam), nooit uit de klok van de client. Een ongeldige
+    tijdzone stopt de app bij het starten.
 - **Links in de editor** (N3b, `static/notes/editor-links.js`):
   - na `[[` een lijst van je notities. De titel alleen als de server de
     notitie daarmee vindt, anders het pad; de lijst komt uit de boom op de
