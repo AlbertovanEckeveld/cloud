@@ -345,6 +345,21 @@ wordt nooit stil overschreven.
     Twee verzoeken tegelijk vinden via de unieke titel dezelfde notitie.
   - Een dagnotitie in de prullenbak blijft daar; vandaag krijgt een nieuwe.
   - Met JS slaat de editor eerst op, ook bij "Nieuwe notitie" ernaast.
+- **Graaf** (N6d): `/notes/graph` (bij de boom, onder "Graaf") toont je
+  notities als punten en de `[[links]]` ertussen als lijnen, zoals de
+  leesweergave ze oplost; een link naar een ontbrekende notitie of naar
+  zichzelf is geen lijn. `?note=` (in het ⋯-menu van een notitie): die
+  notitie en haar directe buren.
+  - Hooguit 1.000 notities, die met de meeste links (de browser rekent
+    elke stap alle paren door), en hooguit 20.000 links gelezen.
+  - De pagina bevat de graaf als JSON (`type="application/json"`, wordt
+    niet uitgevoerd; `tojson` escapet `<`, `>` en `&`), zodat er geen extra
+    endpoint nodig is. `static/notes/graph.js` tekent hem op een canvas met
+    een eigen kleine force-simulatie, zonder dependency: slepen, zoomen,
+    klikken opent een notitie. Kleuren zijn tokens, teruggelezen uit de
+    berekende CSS van het canvas.
+  - Eronder dezelfde notities en links als lijst: voor een schermlezer en
+    zonder script.
 - **Links in de editor** (N3b, `static/notes/editor-links.js`):
   - na `[[` een lijst van je notities. De titel alleen als de server de
     notitie daarmee vindt, anders het pad; de lijst komt uit de boom op de

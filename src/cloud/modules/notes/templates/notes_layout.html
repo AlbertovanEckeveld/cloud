@@ -73,6 +73,8 @@
           </ul>
         {% endif %}
       </nav>
+      <a class="side-link" href="/notes/graph"
+         {%- if in_graph %} aria-current="page"{% endif %}>{{ icon("network") }}Graaf</a>
       <a class="trash-link" href="/notes/trash"
          {%- if in_trash %} aria-current="page"{% endif %}>{{ icon("trash") }}Prullenbak</a>
       <p class="tree-status" id="tree-status" role="status"></p>

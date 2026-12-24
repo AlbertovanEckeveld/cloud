@@ -558,7 +558,8 @@ fieldset label input {
   color: var(--danger);
 }
 
-/* Below the tree: to the trash (N4e). */
+/* Below the tree: to the graph (N6d) and the trash (N4e). */
+.side-link,
 .trash-link {
   display: flex;
   align-items: center;
@@ -571,15 +572,18 @@ fieldset label input {
   text-decoration: none;
 }
 
+.side-link .icon,
 .trash-link .icon {
   width: 16px;
   height: 16px;
 }
 
+.side-link:hover,
 .trash-link:hover {
   background: var(--surface-secondary);
 }
 
+.side-link[aria-current="page"],
 .trash-link[aria-current="page"] {
   background: var(--primary-subtle);
   color: var(--primary);
@@ -1549,4 +1553,33 @@ span.wikilink-missing {
 
 .diff-gap {
   color: var(--muted);
+}
+
+/* --- The graph of notes (N6d) ------------------------------------------------ */
+
+/* graph.js reads its colours back from these properties, as the browser
+   computed them (light or dark): only tokens, as everywhere. */
+.graph {
+  display: block;
+  width: 100%;
+  height: 70vh;
+  min-height: 24rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--foreground); /* names */
+  caret-color: var(--primary); /* the current note, and what is pointed at */
+  column-rule-color: var(--muted); /* notes */
+  text-decoration-color: var(--border-strong); /* links */
+  font-family: var(--font-sans);
+  touch-action: none; /* a finger moves the graph, not the page */
+}
+
+.graph-list {
+  margin-top: var(--space-lg);
+}
+
+.graph-list ul {
+  margin: var(--space-sm) 0 0;
+  padding-left: var(--space-lg);
 }
