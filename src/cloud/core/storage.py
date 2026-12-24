@@ -44,6 +44,7 @@ class Bucket(StrEnum):
     # Only buckets a phase 1 module will use; they are made by an admin.
     DRIVE = "drive"
     PHOTOS = "photos"
+    NOTES = "notes"  # attachments of notes (ADR-0006, N5)
 
 
 class StorageError(Exception):

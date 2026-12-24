@@ -6,7 +6,6 @@
 // The notes to pick from come from the tree on the page, read again each
 // time: after a change in the tree the list is up to date.
 
-import { autocompletion } from "./vendor/codemirror-autocomplete.js";
 import {
   Decoration,
   EditorView,
@@ -15,12 +14,19 @@ import {
   keymap,
 } from "./vendor/codemirror-view.js";
 
-// As the server reads a link (markdown.py): one line, no brackets.
-const LINK = /\[\[([^[\]|\n]{1,1000})(?:\|[^[\]\n]{0,1000})?\]\]/g;
-const TYPING = /\[\[[^[\]|\n]*$/;
+// As the server reads a link (links.py): one line, no brackets, and not
+// after "!", which makes it an attachment (editor-embeds.js).
+const LINK = /(?<!!)\[\[([^[\]|\n]{1,1000})(?:\|[^[\]\n]{0,1000})?\]\]/g;
+const TYPING = /(?<!!)\[\[[^[\]|\n]*$/;
+
+// What [[ offers: one source for the editor's single autocompletion, with
+// the one for #tags (a second autocompletion() would clash).
+export function linkCompletion(currentNote) {
+  return (context) => complete(context, currentNote);
+}
 
 // `follow(written)`: go where the link between [[ and ]] goes.
-export function linkFeatures(currentNote, follow) {
+export function linkFeatures(follow) {
   const followAt = (view, pos) => {
     const written = linkAt(view.state, pos);
     if (written === null) {
@@ -30,10 +36,6 @@ export function linkFeatures(currentNote, follow) {
     return true;
   };
   return [
-    autocompletion({
-      override: [(context) => complete(context, currentNote)],
-      icons: false, // every option is a note: an icon tells nothing
-    }),
     keymap.of([
       { key: "Alt-Enter", run: (view) => followAt(view, view.state.selection.main.head) },
     ]),
