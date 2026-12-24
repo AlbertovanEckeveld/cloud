@@ -1157,3 +1157,79 @@ span.wikilink-missing {
   max-width: none;
   margin-bottom: var(--space-lg);
 }
+
+/* --- Quick switcher: Ctrl+O to another note (N4b) ---------------------------- */
+
+.switcher {
+  width: min(36rem, calc(100vw - 2 * var(--space-lg)));
+  margin-top: 12vh;
+  padding: var(--space-sm);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  color: var(--foreground);
+}
+
+.switcher::backdrop {
+  background: var(--overlay);
+}
+
+.switcher input {
+  max-width: none;
+}
+
+.switcher ul {
+  max-height: min(24rem, 60vh);
+  margin: var(--space-sm) 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.switcher li {
+  display: flex;
+  gap: var(--space-sm);
+  align-items: baseline;
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+
+.switcher li:hover,
+.switcher li[aria-selected="true"] {
+  background: var(--primary-subtle);
+}
+
+.switcher-title {
+  overflow-wrap: anywhere;
+}
+
+.switcher-path,
+.switcher-hint,
+.switcher-none {
+  color: var(--muted);
+  font-size: var(--text-caption);
+}
+
+.switcher-path {
+  margin-left: auto;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.switcher .switcher-search {
+  margin-top: var(--space-xs);
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  color: var(--muted);
+}
+
+.switcher li.switcher-none {
+  background: none;
+  cursor: default;
+}
+
+.switcher-hint {
+  margin: var(--space-sm) var(--space-sm) 0;
+}

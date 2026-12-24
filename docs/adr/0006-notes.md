@@ -155,6 +155,14 @@ wordt nooit stil overschreven.
     naar die kop; de editor opent op de kop uit het adres (`#kop-…`).
     De editor maakt ankers na zoals `markdown.py`: bij bijzondere tekens in
     een kop kan dat verschillen, en dan opent hij bovenaan.
+- **Snel naar een notitie** (N4b, `static/notes/switcher.js`): Ctrl+O of
+  Ctrl+K (Cmd op een Mac) opent op elke notitiepagina een venster dat een
+  notitie zoekt op titel en mappen. Elk getypt woord moet erin staan; een
+  titel die begint met wat je typt komt eerst. De notities komen uit de
+  boom op de pagina: geen extra verzoek, en het venster toont nooit meer
+  dan de pagina al toont. Enter opent de notitie, de editor slaat eerst
+  op. De laatste regel zoekt in de tekst, met de zoekfunctie die er al was
+  (`/notes?q=`).
 - **Links in de editor** (N3b, `static/notes/editor-links.js`):
   - na `[[` een lijst van je notities. De titel alleen als de server de
     notitie daarmee vindt, anders het pad; de lijst komt uit de boom op de
