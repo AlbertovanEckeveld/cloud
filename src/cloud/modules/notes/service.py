@@ -83,6 +83,11 @@ TRASH_DAYS = 30
 MAX_ATTACHMENT_SIZE = 20 * 1024 * 1024
 MAX_ATTACHMENTS = 100
 MAX_ATTACHMENT_BYTES = 1024 * 1024 * 1024
+# Removing objects (N5c): a key queued this recently may be an upload still
+# being stored (20 MB, even over a slow line, takes minutes); and so many a
+# day, so that one run stays short.
+REMOVAL_DELAY = timedelta(hours=1)
+MAX_REMOVALS = 1000
 # Restoring: a name taken in the meantime gets this, then " (teruggezet 2)"...
 RESTORED = " (teruggezet)"
 MAX_RESTORE_TRIES = 100
@@ -345,15 +350,17 @@ async def add_attachment(
     name: str,
     chunks: AsyncIterable[bytes],
 ) -> Attachment:
-    """A file for one's own live note. First the object, then the row
-    (ADR-0005): a failure in between leaves at most an object without a row,
-    which is removed at once, or else by the clean-up."""
+    """A file for one's own live note. First the key in the removal queue,
+    then the object, then the row, which takes the key out of the queue
+    (ADR-0005, N5c): a failure in between leaves an object that the daily
+    job removes, and never a row without an object."""
     cleaned = files.clean_name(name)
     if cleaned is None:
         raise InvalidNoteError("invalid attachment name")
+    key = uuid.uuid7()
     async with conn.transaction():
         room = await _room_for_attachment(conn, owner_id, note_id)
-    key = uuid.uuid7()
+        await repo.queue_removal(conn, key)
     head = bytearray()
 
     async def sniffed() -> AsyncIterator[bytes]:
@@ -373,6 +380,10 @@ async def add_attachment(
                 raise NoteNotFoundError
             if stored.size > await _room_for_attachment(conn, owner_id, note_id):
                 raise AttachmentTooLargeError
+            if not await repo.dequeue_removal(conn, key):
+                # The job took the key (an upload slower than REMOVAL_DELAY):
+                # the object may be gone already.
+                raise StorageError("upload outlived its key")
             item = Attachment(
                 id=key,
                 note_id=note_id,
@@ -464,12 +475,28 @@ async def _insert_attachment(
 
 
 async def _forget(storage: Storage, key: uuid.UUID) -> None:
+    """At once, as far as it goes: the key stays queued, and the daily job
+    removes it (again: an object that is gone already is no error)."""
     try:
         await storage.delete(Bucket.NOTES, key)
     except StorageError:
         # Already logged by storage, without details. Nobody can reach the
-        # object without its row; the clean-up removes it later (N5c).
+        # object without its row; the job removes it later.
         return
+
+
+async def remove_queued_objects(conn: Conn, storage: Storage) -> None:
+    """The daily job: objects of attachments that are gone, or that never
+    came (a failed upload). Only what the queue names: never a guess."""
+    keys = await repo.queued_removals(conn, REMOVAL_DELAY, MAX_REMOVALS)
+    for key in keys:
+        try:
+            await storage.delete(Bucket.NOTES, key)
+        except StorageError:
+            # Logged by storage. Probably down: the rest stays queued too,
+            # for tomorrow, rather than a failure logged for every key.
+            return
+        await repo.dequeue_removal(conn, key)
 
 
 async def backlinks(

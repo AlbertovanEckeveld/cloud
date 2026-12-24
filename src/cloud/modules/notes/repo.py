@@ -379,6 +379,12 @@ async def purge_trash(conn: Conn, owner_id: uuid.UUID, older_than: timedelta) ->
         " WHERE owner_id = %s AND deleted_at IS NULL AND trashed_at <= now() - %s",
         [owner_id, older_than],
     )
+    # Their attachments too: tombstones, and so queued for removal (028).
+    await conn.execute(
+        "UPDATE note_attachments SET name = '', deleted_at = now()"
+        " WHERE owner_id = %s AND note_id = ANY(%s) AND deleted_at IS NULL",
+        [owner_id, gone],
+    )
     await conn.execute(
         "DELETE FROM note_links WHERE owner_id = %s AND source_id = ANY(%s)",
         [owner_id, gone],
@@ -778,3 +784,36 @@ async def delete_attachment(
         [attachment_id, owner_id, note_id],
     )
     return cursor.rowcount == 1
+
+
+# --- objects to remove (N5c) ------------------------------------------------------
+
+
+async def queue_removal(conn: Conn, key: uuid.UUID) -> None:
+    await conn.execute(
+        "INSERT INTO note_object_removals (id, created_at, updated_at)"
+        " VALUES (%s, now(), now()) ON CONFLICT (id) DO NOTHING",
+        [key],
+    )
+
+
+async def dequeue_removal(conn: Conn, key: uuid.UUID) -> bool:
+    """False if it was not queued (any more): the job may have taken it."""
+    cursor = await conn.execute(
+        "DELETE FROM note_object_removals WHERE id = %s RETURNING id", [key]
+    )
+    return await cursor.fetchone() is not None
+
+
+async def queued_removals(
+    conn: Conn, older_than: timedelta, limit: int
+) -> list[uuid.UUID]:
+    """The oldest keys, locked until the transaction ends: an upload that
+    takes its key back meanwhile waits, then finds it gone. SKIP LOCKED: two
+    jobs at once never take the same key."""
+    cursor = await conn.execute(
+        "SELECT id FROM note_object_removals WHERE created_at <= now() - %s"
+        " ORDER BY created_at LIMIT %s FOR UPDATE SKIP LOCKED",
+        [older_than, limit],
+    )
+    return [r[0] for r in await cursor.fetchall()]

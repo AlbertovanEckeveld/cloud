@@ -269,6 +269,15 @@ wordt nooit stil overschreven.
     object meteen verwijderd. Bij verwijderen eerst de tombstone, dan het
     object: zonder rij is het bestand onbereikbaar, ook als het verwijderen
     van het object mislukt.
+  - Opruimen (N5c, migratie 028): `note_object_removals` is een wachtrij van
+    keys die weg mogen. Een upload zet zijn key erin vóór het object wordt
+    opgeslagen; de transactie die de rij maakt, haalt hem eruit. Triggers
+    zetten de key erin zodra een bijlage een tombstone wordt of echt
+    verdwijnt (cascade), dus ook bij leegmaken en opruimen van de
+    prullenbak. De dagelijkse job verwijdert keys ouder dan een uur (een
+    upload kan nog bezig zijn), hooguit 1000 per dag, en stopt bij een
+    storagefout. Neemt de job een key van een upload die nog loopt, dan
+    vindt die hem niet meer en mislukt netjes: nooit een rij zonder object.
   - Toevoegen via het ⋯-menu van de notitie: met JS wordt een gekozen
     bestand meteen verstuurd (de editor slaat eerst op), zonder JS met een
     knop. De lijst staat onder de notitie; verwijderen vraagt eerst, in een
