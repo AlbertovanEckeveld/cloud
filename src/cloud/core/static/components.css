@@ -558,6 +558,156 @@ fieldset label input {
   color: var(--danger);
 }
 
+/* Below the tree: to the trash (N4e). */
+.trash-link {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  margin-top: var(--space-md);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  font-size: var(--text-secondary);
+  text-decoration: none;
+}
+
+.trash-link .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.trash-link:hover {
+  background: var(--surface-secondary);
+}
+
+.trash-link[aria-current="page"] {
+  background: var(--primary-subtle);
+  color: var(--primary);
+}
+
+.trash-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+/* A question before something that cannot be undone: centred, as a dialog. */
+.confirm-popover {
+  max-width: 28rem;
+  padding: var(--space-lg);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  color: var(--foreground);
+}
+
+.confirm-popover p {
+  margin: 0 0 var(--space-md);
+}
+
+/* "Ongedaan maken" after a delete: a button that reads as a link. */
+.status-action {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--primary);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* --- Tags below the tree, with how many notes have each (N4c) ------------------ */
+
+.side-heading {
+  margin: 0 0 var(--space-xs);
+  padding: 0 var(--space-sm);
+  color: var(--muted);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  text-transform: uppercase;
+}
+
+.tag-list,
+.favourite-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* --- Favourites above the tree, in an order of one's own (N4d) ---------------- */
+
+.favourite-list {
+  margin-bottom: var(--space-md);
+}
+
+.favourite-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  color: var(--foreground);
+  font-size: var(--text-secondary);
+  text-decoration: none;
+}
+
+.favourite-item .tree-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.favourite-item > .icon {
+  width: 16px;
+  height: 16px;
+  color: var(--warning);
+}
+
+.favourite-item:hover {
+  background: var(--surface-secondary);
+}
+
+.favourite-item[aria-current="page"] {
+  background: var(--primary-subtle);
+  color: var(--primary);
+  font-weight: var(--weight-medium);
+}
+
+.tag-item {
+  display: flex;
+  gap: var(--space-sm);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  color: var(--foreground);
+  font-size: var(--text-secondary);
+  text-decoration: none;
+}
+
+.tag-item:hover {
+  background: var(--surface-secondary);
+}
+
+.tag-item[aria-current="page"] {
+  background: var(--primary-subtle);
+  color: var(--primary);
+  font-weight: var(--weight-medium);
+}
+
+.tag-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tag-count {
+  color: var(--muted);
+  font-size: var(--text-caption);
+}
+
 .tree ul {
   margin: 0;
   padding: 0;
@@ -828,6 +978,35 @@ span.wikilink-missing {
   cursor: help;
 }
 
+/* An ![[attachment]]: an image in place, never wider than the text. */
+.markdown img.embed {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-md);
+}
+
+/* No attachment of that name: as a missing note, but nothing to click. */
+.markdown .embed-missing {
+  color: var(--muted);
+  text-decoration: underline dashed;
+  text-underline-offset: 2px;
+  cursor: help;
+}
+
+/* A #tag: a link to the notes with it, set apart from the text around it. */
+.markdown .tag {
+  padding: 0 var(--space-xs);
+  border-radius: var(--radius-sm);
+  background: var(--primary-subtle);
+  color: var(--primary);
+  text-decoration: none;
+}
+
+.markdown .tag:hover {
+  text-decoration: underline;
+}
+
 .backlinks {
   margin-top: var(--space-2xl);
   padding-top: var(--space-lg);
@@ -849,6 +1028,33 @@ span.wikilink-missing {
 
 .backlinks li {
   padding: var(--space-xs) 0;
+}
+
+/* Attachments (N5): name, size, and a button to delete, on one line. */
+.attachments li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.attachments a {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.attachments a .icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.attachment-form {
+  display: grid;
+  gap: var(--space-xs);
+  margin-bottom: var(--space-md);
 }
 
 /* --- Outline: the headings of a note, beside it when there is room ---------------- */
@@ -1030,7 +1236,9 @@ span.wikilink-missing {
 }
 
 .tree-item:hover .tree-more,
-.tree-item:focus-visible .tree-more {
+.tree-item:focus-visible .tree-more,
+.favourite-item:hover .tree-more,
+.favourite-item:focus-visible .tree-more {
   opacity: 1;
 }
 
@@ -1070,6 +1278,11 @@ span.wikilink-missing {
   outline: 2px dashed var(--primary);
   outline-offset: -2px;
   background: var(--primary-subtle);
+}
+
+/* A favourite being dragged: it already stands where it would go. */
+.favourite-list > li.dragging {
+  opacity: 0.5;
 }
 
 /* --- Context menu: the right mouse button, Shift+F10 or ⋯ -------------------- */

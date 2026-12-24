@@ -13,6 +13,7 @@ from cloud.app import create_app
 from cloud.core.config import Secret
 from cloud.core.errors import ErrorMiddleware, http_exception_handler
 from config_support import make_config
+from storage_support import storage_nowhere
 
 PRODUCTION = make_config(Secret("postgresql://u:p@db.invalid/app"))
 INTERNAL = "s3cr3t internal detail"
@@ -28,7 +29,7 @@ async def refuse(request: Request) -> Response:
 
 def app_with_test_routes() -> Starlette:
     """The real app (real middleware and handlers) plus routes that fail."""
-    app = create_app(PRODUCTION)
+    app = create_app(PRODUCTION, storage_nowhere())
     app.router.routes.append(Route("/crash", crash))
     app.router.routes.append(Route("/refuse", refuse))
     return app

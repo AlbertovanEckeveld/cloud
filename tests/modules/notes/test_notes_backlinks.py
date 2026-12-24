@@ -16,7 +16,7 @@ from cloud.core.config import Secret
 from cloud.modules.identity.accounts import passwords
 from cloud.modules.identity.accounts import repo as accounts_repo
 from cloud.modules.identity.models import User
-from cloud.modules.notes import service
+from cloud.modules.notes import links, service
 from cloud.modules.notes.errors import NoteConflictError
 from cloud.modules.notes.links import Resolver
 from cloud.modules.notes.models import Note
@@ -77,11 +77,15 @@ async def test_links_are_stored_on_create_and_on_every_save(
 
 
 async def test_a_deleted_note_links_to_nothing(db: Conn, alice: User) -> None:
+    plan = await service.create_note(db, alice.id, title="Plan", body="")
     note = await service.create_note(db, alice.id, title="Bron", body="[[Plan]]")
 
     await service.delete_note(db, alice.id, note.id, base_revision=note.revision)
 
-    assert await stored_links(db, note.id) == []
+    # In the trash (N4e) its links are kept, for when it comes back; unseen.
+    assert await stored_links(db, note.id) == ["plan"]
+    tree = await service.tree(db, alice.id)
+    assert await service.backlinks(db, alice.id, plan, links.Resolver(tree)) == []
 
 
 async def test_a_refused_save_keeps_the_old_links(db: Conn, alice: User) -> None:

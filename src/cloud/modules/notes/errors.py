@@ -23,12 +23,12 @@ class InvalidMoveError(Exception):
     """A folder cannot go into itself or a folder inside it, or this deep."""
 
 
-class FolderNotEmptyError(Exception):
-    """Only an empty folder can be deleted (until there is a trash)."""
-
-
 class LimitReachedError(Exception):
     """The user has the maximum number of notes or folders."""
+
+
+class FavouritesChangedError(Exception):
+    """An order of favourites that are not (or no longer) exactly one's own."""
 
 
 class NoteConflictError(Exception):
@@ -45,3 +45,7 @@ class FolderConflictError(Exception):
     def __init__(self, current: Folder) -> None:
         super().__init__("the folder changed in the meantime")
         self.current = current
+
+
+class AttachmentTooLargeError(Exception):
+    """Larger than one file may be, or than one's room for attachments."""
