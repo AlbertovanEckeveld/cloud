@@ -6,6 +6,8 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from typing import TypedDict
 
+from psycopg import AsyncConnection
+from psycopg.rows import TupleRow
 from starlette.applications import Starlette
 from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
@@ -81,6 +83,10 @@ async def resolve_user(pool: Pool, token: str) -> CurrentUser | None:
 
 
 def create_app(config: Config, storage: Storage) -> Starlette:
+    # A job gets only a connection (maintenance knows no storage).
+    async def remove_note_objects(conn: AsyncConnection[TupleRow]) -> None:
+        await notes_service.remove_queued_objects(conn, storage)
+
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[AppState]:
         # First: without a usable signing key the app must not start at all.
@@ -101,6 +107,7 @@ def create_app(config: Config, storage: Storage) -> Starlette:
                         purge_old_events,
                         identity_cleanup.purge_expired,
                         notes_service.purge_old_trash,
+                        remove_note_objects,
                     ],
                 )
             )

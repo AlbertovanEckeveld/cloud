@@ -1,11 +1,16 @@
+import asyncio
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+from psycopg import AsyncConnection
 from starlette.applications import Starlette
 
 from asgi_support import call
 from cloud.app import build_app, create_app
 from cloud.core.config import Environment, Secret
+from cloud.core.db import Pool
+from cloud.core.maintenance import Job
 from cloud.core.migrations import SCHEMA_VERSION, MigrationError
 from cloud.modules.identity.oidc.signing_keys import SigningKeyError
 from config_support import make_config, random_mfa_key, signing_keys_for_tests
@@ -103,6 +108,29 @@ async def test_lifespan_opens_and_closes_the_pool(migrated_database: Secret) -> 
             await conn.execute("SELECT 1")
 
     assert pool.closed
+
+
+@pytest.mark.asyncio
+async def test_the_daily_jobs_include_removing_note_objects(
+    migrated_database: Secret, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The one job that needs storage too gets it from the app."""
+    handed: list[Job] = []
+
+    async def record(pool: Pool, jobs: Sequence[Job]) -> None:
+        handed.extend(jobs)
+
+    monkeypatch.setattr("cloud.app.run_daily", record)
+    config = make_config(migrated_database, environment=Environment.DEVELOPMENT)
+    app = create_app(config, NOWHERE)
+    async with app.router.lifespan_context(app):
+        await asyncio.sleep(0)  # the task starts: run_daily is called
+    job = next(j for j in handed if j.__name__ == "remove_note_objects")
+
+    async with await AsyncConnection.connect(migrated_database.reveal()) as conn:
+        # Storage NOWHERE: whatever is queued stays; nothing is committed.
+        await job(conn)
+        await conn.rollback()
 
 
 @pytest.mark.asyncio

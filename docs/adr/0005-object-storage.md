@@ -68,8 +68,13 @@ synchronisatie (ADR-0002).
 
 - Volgorde bij het opslaan: eerst het object, dan de rij in de database.
   Gaat het tussendoor mis, dan blijft er hooguit een object zonder rij over.
-  Een rij zonder data kan niet ontstaan. Het opruimen van zulke wezen komt
-  bij drive, in de dagelijkse onderhoudsjob.
+  Een rij zonder data kan niet ontstaan.
+- Wezen opruimen (sinds N5c, notes): de database houdt een wachtrij bij van
+  keys die weg mogen (`note_object_removals`), en een dagelijkse job
+  verwijdert die objecten. Een upload zet zijn key vóór het object in de
+  wachtrij; de rij haalt hem er in dezelfde transactie weer uit. Zo hoeft
+  de app de bucket nooit te lijsten (geen `ListBucket`-recht) en wordt er
+  nooit iets op een gok verwijderd. Drive volgt hetzelfde patroon.
 - Een upload staat kort in het geheugen of in een tijdelijk bestand van de
   app. Dat bestand verdwijnt na de upload, ook bij een fout.
 - Nog open:
