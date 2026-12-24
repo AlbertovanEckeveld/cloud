@@ -1014,6 +1014,33 @@ span.wikilink-missing {
   padding: var(--space-xs) 0;
 }
 
+/* Attachments (N5): name, size, and a button to delete, on one line. */
+.attachments li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.attachments a {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.attachments a .icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.attachment-form {
+  display: grid;
+  gap: var(--space-xs);
+  margin-bottom: var(--space-md);
+}
+
 /* --- Outline: the headings of a note, beside it when there is room ---------------- */
 
 /* The notes pane is the container: beside the text only when it is wide. */

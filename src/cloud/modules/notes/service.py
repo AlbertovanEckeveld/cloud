@@ -9,6 +9,7 @@ never silently overwritten (ADR-0002).
 import re
 import uuid
 from collections.abc import (
+    AsyncIterable,
     AsyncIterator,
     Callable,
     Iterable,
@@ -17,7 +18,7 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 
 from psycopg import AsyncConnection
@@ -25,8 +26,18 @@ from psycopg.errors import UniqueViolation
 from psycopg.rows import TupleRow
 
 from cloud.core.audit import AuditEvent, Outcome, record
+from cloud.core.storage import (
+    Bucket,
+    ObjectNotFoundError,
+    ObjectStream,
+    ObjectTooLargeError,
+    Storage,
+    StorageError,
+)
+from cloud.modules.notes import attachments as files
 from cloud.modules.notes import links, markdown, repo, tags
 from cloud.modules.notes.errors import (
+    AttachmentTooLargeError,
     FavouritesChangedError,
     FolderConflictError,
     FolderNotFoundError,
@@ -39,6 +50,7 @@ from cloud.modules.notes.errors import (
 )
 from cloud.modules.notes.links import Resolution, Resolver
 from cloud.modules.notes.models import (
+    Attachment,
     Changed,
     Folder,
     FolderNode,
@@ -66,6 +78,11 @@ MAX_FOLDERS = 1_000
 MAX_FOLDER_DEPTH = 10
 # The daily clean-up empties what lies in the trash longer than this.
 TRASH_DAYS = 30
+# Attachments (N5): per file, per note, and all of one's own together
+# (with what is in the trash, until it is emptied).
+MAX_ATTACHMENT_SIZE = 20 * 1024 * 1024
+MAX_ATTACHMENTS = 100
+MAX_ATTACHMENT_BYTES = 1024 * 1024 * 1024
 # Restoring: a name taken in the meantime gets this, then " (teruggezet 2)"...
 RESTORED = " (teruggezet)"
 MAX_RESTORE_TRIES = 100
@@ -308,6 +325,151 @@ async def order_favourites(
             return
         await repo.order_favourites(conn, owner_id, given)
         await _audit(conn, "notes.favourites_ordered", owner_id, "user", owner_id)
+
+
+# --- attachments (N5) ---------------------------------------------------------------
+
+
+async def attachments(
+    conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID
+) -> list[Attachment]:
+    return await repo.attachments(conn, owner_id, note_id)
+
+
+async def add_attachment(
+    conn: Conn,
+    storage: Storage,
+    owner_id: uuid.UUID,
+    note_id: uuid.UUID,
+    *,
+    name: str,
+    chunks: AsyncIterable[bytes],
+) -> Attachment:
+    """A file for one's own live note. First the object, then the row
+    (ADR-0005): a failure in between leaves at most an object without a row,
+    which is removed at once, or else by the clean-up."""
+    cleaned = files.clean_name(name)
+    if cleaned is None:
+        raise InvalidNoteError("invalid attachment name")
+    async with conn.transaction():
+        room = await _room_for_attachment(conn, owner_id, note_id)
+    key = uuid.uuid7()
+    head = bytearray()
+
+    async def sniffed() -> AsyncIterator[bytes]:
+        async for chunk in chunks:
+            if len(head) < files.SNIFF_BYTES:
+                head.extend(chunk[: files.SNIFF_BYTES - len(head)])
+            yield chunk
+
+    try:
+        stored = await storage.put(Bucket.NOTES, key, sniffed(), max_size=room)
+    except ObjectTooLargeError:
+        raise AttachmentTooLargeError from None
+    try:
+        async with conn.transaction():
+            # Checked again, the note locked: two uploads at once stay within.
+            if await repo.get_note_for_update(conn, owner_id, note_id) is None:
+                raise NoteNotFoundError
+            if stored.size > await _room_for_attachment(conn, owner_id, note_id):
+                raise AttachmentTooLargeError
+            item = Attachment(
+                id=key,
+                note_id=note_id,
+                name=cleaned,
+                content_type=files.content_type(bytes(head)),
+                size=stored.size,
+                sha256=stored.sha256,
+                revision=0,
+            )
+            added = await _insert_attachment(conn, owner_id, item)
+            await _audit(
+                conn, "notes.attachment_added", owner_id, "note_attachment", key
+            )
+    except Exception:
+        await _forget(storage, key)
+        raise
+    return added
+
+
+async def open_attachment(
+    conn: Conn,
+    storage: Storage,
+    owner_id: uuid.UUID,
+    note_id: uuid.UUID,
+    attachment_id: uuid.UUID,
+) -> tuple[Attachment, ObjectStream]:
+    """An attachment of one's own live note, and its content to read."""
+    async with conn.transaction():
+        item = await repo.get_attachment(conn, owner_id, note_id, attachment_id)
+        if item is None:
+            raise NoteNotFoundError
+        # Audited like any download (ADR-0005): who read which file.
+        await _audit(
+            conn, "notes.attachment_read", owner_id, "note_attachment", item.id
+        )
+    try:
+        stream = await storage.open(Bucket.NOTES, item.id)
+    except ObjectNotFoundError:
+        raise NoteNotFoundError from None
+    return item, stream
+
+
+async def delete_attachment(
+    conn: Conn,
+    storage: Storage,
+    owner_id: uuid.UUID,
+    note_id: uuid.UUID,
+    attachment_id: uuid.UUID,
+) -> None:
+    """A tombstone first, then the object: once the row is gone nobody can
+    reach the file, even if removing it fails."""
+    async with conn.transaction():
+        if not await repo.delete_attachment(conn, owner_id, note_id, attachment_id):
+            raise NoteNotFoundError
+        await _audit(
+            conn, "notes.attachment_deleted", owner_id, "note_attachment", attachment_id
+        )
+    await _forget(storage, attachment_id)
+
+
+async def _room_for_attachment(
+    conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID
+) -> int:
+    """How large the next file may be; refused if there is no room at all."""
+    if await repo.get_note(conn, owner_id, note_id) is None:
+        raise NoteNotFoundError
+    if await repo.count_attachments(conn, owner_id, note_id) >= MAX_ATTACHMENTS:
+        raise LimitReachedError
+    left = MAX_ATTACHMENT_BYTES - await repo.attachment_bytes(conn, owner_id)
+    if left <= 0:
+        raise AttachmentTooLargeError
+    return min(MAX_ATTACHMENT_SIZE, left)
+
+
+async def _insert_attachment(
+    conn: Conn, owner_id: uuid.UUID, item: Attachment
+) -> Attachment:
+    """Under its name, or "name (2)" and on while that is taken."""
+    for number in range(1, MAX_RESTORE_TRIES + 1):
+        name = item.name if number == 1 else files.numbered(item.name, number)
+        try:
+            async with conn.transaction():
+                return await repo.insert_attachment(
+                    conn, owner_id, replace(item, name=name)
+                )
+        except UniqueViolation:
+            continue
+    raise NameTakenError
+
+
+async def _forget(storage: Storage, key: uuid.UUID) -> None:
+    try:
+        await storage.delete(Bucket.NOTES, key)
+    except StorageError:
+        # Already logged by storage, without details. Nobody can reach the
+        # object without its row; the clean-up removes it later (N5c).
+        return
 
 
 async def backlinks(

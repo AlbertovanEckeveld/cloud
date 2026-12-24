@@ -61,6 +61,11 @@ synchronisatie (ADR-0002).
 
 ## Gevolgen
 
+- Sinds N5a (notes) gebruikt de app opslag: `build_app` laadt
+  `load_storage_config` en `create_app` krijgt de storage mee. Zonder
+  geldige `CLOUD_S3_*` start de app niet (fail securely). Er is een derde
+  bucket, `notes`, die een beheerder aanmaakt zoals de andere.
+
 - Volgorde bij het opslaan: eerst het object, dan de rij in de database.
   Gaat het tussendoor mis, dan blijft er hooguit een object zonder rij over.
   Een rij zonder data kan niet ontstaan. Het opruimen van zulke wezen komt

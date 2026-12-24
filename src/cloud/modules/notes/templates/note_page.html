@@ -64,12 +64,46 @@
     </div>
     <div class="note-menu" id="note-menu" popover>
       <p>{{ folder_select("folder_id", "folder_id", "Map", choices, folder_id, form="note-form") }}</p>
+      {#- Its own form: the file never goes along with a save of the text. -#}
+      <form class="attachment-form" method="post" action="/notes/{{ note.id }}/attachments"
+            enctype="multipart/form-data">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label for="attachment-file">Bijlage toevoegen</label>
+        <input id="attachment-file" type="file" name="file" required>
+        <button class="button-secondary" type="submit">Uploaden</button>
+      </form>
       <form method="post" action="/notes/{{ note.id }}/delete">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="revision" value="{{ revision }}">
         <button class="button-danger" type="submit">Notitie verwijderen</button>
       </form>
     </div>
+  {% endif %}
+  {% if attachments %}
+    <section class="backlinks attachments" aria-labelledby="attachments-heading">
+      <h2 id="attachments-heading">Bijlagen ({{ attachments|length }})</h2>
+      <ul>
+        {% for item, size in attachments %}
+          {% set url = "/notes/" ~ note.id ~ "/attachments/" ~ item.id %}
+          <li>
+            <a href="{{ url }}">{{ icon("paperclip") }}{{ item.name }}</a>
+            <span class="item-meta">{{ size }}</span>
+            <button class="icon-button" type="button" popovertarget="attachment-{{ item.id }}"
+                    aria-label="{{ item.name }} verwijderen" title="Verwijderen">{{ icon("trash") }}</button>
+            {#- No trash for a file (yet): asked first, in a native popover. -#}
+            <div class="confirm-popover" id="attachment-{{ item.id }}" popover>
+              <p>"{{ item.name }}" definitief verwijderen?</p>
+              <form class="actions" method="post" action="{{ url }}/delete">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button class="button-danger" type="submit">Verwijderen</button>
+                <button class="button-secondary" type="button" popovertarget="attachment-{{ item.id }}"
+                        popovertargetaction="hide">Annuleren</button>
+              </form>
+            </div>
+          </li>
+        {% endfor %}
+      </ul>
+    </section>
   {% endif %}
   {% if linked_from %}
     <section class="backlinks" aria-labelledby="backlinks-heading">

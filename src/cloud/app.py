@@ -17,7 +17,7 @@ from starlette.staticfiles import StaticFiles
 from cloud.core import ui
 from cloud.core.audit import purge_old_events
 from cloud.core.auth import AuthMiddleware, CurrentUser
-from cloud.core.config import Config, Secret, load_config
+from cloud.core.config import Config, Secret, load_config, load_storage_config
 from cloud.core.csrf import OriginCheckMiddleware
 from cloud.core.db import Pool, create_pool, open_pool
 from cloud.core.errors import ErrorMiddleware, http_exception_handler
@@ -25,6 +25,7 @@ from cloud.core.logging import RequestLogMiddleware, configure_logging
 from cloud.core.maintenance import run_daily
 from cloud.core.migrations import SCHEMA_VERSION, check_schema_version
 from cloud.core.security_headers import SecurityHeadersMiddleware
+from cloud.core.storage import Storage, create_storage
 from cloud.modules.identity import cleanup as identity_cleanup
 from cloud.modules.identity import routes as identity_routes
 from cloud.modules.identity.accounts import passwords
@@ -37,7 +38,7 @@ from cloud.modules.notes import routes as notes_routes
 from cloud.modules.notes import service as notes_service
 
 # Forms here are small; anything larger is refused (413) before it is parsed.
-# Uploads (drive, photos) will get their own limit on their own routes.
+# Uploads get their own limit on their own routes (Route max_body_size).
 MAX_BODY_SIZE = 64 * 1024
 
 
@@ -50,6 +51,7 @@ class AppState(TypedDict):
     signing_keys: signing_keys.SigningKeys
     navigation: tuple[ui.NavGroup, ...]
     account_menu: ui.NavGroup
+    storage: Storage
 
 
 async def healthz(request: Request) -> PlainTextResponse:
@@ -78,7 +80,7 @@ async def resolve_user(pool: Pool, token: str) -> CurrentUser | None:
     )
 
 
-def create_app(config: Config) -> Starlette:
+def create_app(config: Config, storage: Storage) -> Starlette:
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[AppState]:
         # First: without a usable signing key the app must not start at all.
@@ -114,6 +116,7 @@ def create_app(config: Config) -> Starlette:
                     *identity_routes.ADMIN_NAVIGATION,
                 ),
                 "account_menu": identity_routes.ACCOUNT_MENU,
+                "storage": storage,
             }
         finally:
             if cleanup is not None:
@@ -160,4 +163,7 @@ def build_app() -> Starlette:
     """Entry point for uvicorn (`--factory`): config comes from the environment."""
     config = load_config(os.environ)
     configure_logging(debug=config.debug)
-    return create_app(config)
+    # Required: without it the app does not start (fail securely), rather
+    # than failing at the first upload.
+    storage = create_storage(load_storage_config(os.environ))
+    return create_app(config, storage)
