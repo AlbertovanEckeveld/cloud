@@ -25,6 +25,7 @@ import {
 import { tags } from "./vendor/lezer-highlight.js";
 import { GFM, parser } from "./vendor/lezer-markdown.js";
 import { autocompletion } from "./vendor/codemirror-autocomplete.js";
+import { completeEmbed, embedFeatures } from "./editor-embeds.js";
 import { linkCompletion, linkFeatures } from "./editor-links.js";
 import { outlineFeature } from "./editor-outline.js";
 import { completeTag, tagFeatures, tagsWritten } from "./editor-tags.js";
@@ -81,10 +82,15 @@ function start(form) {
         ]),
         markdown,
         autocompletion({
-          override: [linkCompletion(form.action.split("/").pop()), completeTag],
-          icons: false, // every option is a note or a tag: an icon tells nothing
+          override: [
+            linkCompletion(form.action.split("/").pop()),
+            completeEmbed,
+            completeTag,
+          ],
+          icons: false, // a note, an attachment or a tag: an icon tells nothing
         }),
         linkFeatures(followLink),
+        embedFeatures(),
         tagFeatures(leaveTo),
         outlineFeature(document.getElementById("outline")),
         syntaxHighlighting(markdownStyle()),
@@ -414,6 +420,12 @@ function theme() {
     ".cm-wikilink": {
       color: "var(--primary)",
       textDecoration: "underline",
+      textUnderlineOffset: "2px",
+    },
+    // ![[Attachments]]: Ctrl+click (Cmd+click) or Alt+Enter opens one.
+    ".cm-embed": {
+      color: "var(--primary)",
+      textDecoration: "underline dotted",
       textUnderlineOffset: "2px",
     },
     // As in the reading view: set apart from the text around it.

@@ -978,6 +978,22 @@ span.wikilink-missing {
   cursor: help;
 }
 
+/* An ![[attachment]]: an image in place, never wider than the text. */
+.markdown img.embed {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-md);
+}
+
+/* No attachment of that name: as a missing note, but nothing to click. */
+.markdown .embed-missing {
+  color: var(--muted);
+  text-decoration: underline dashed;
+  text-underline-offset: 2px;
+  cursor: help;
+}
+
 /* A #tag: a link to the notes with it, set apart from the text around it. */
 .markdown .tag {
   padding: 0 var(--space-xs);

@@ -745,7 +745,9 @@ def _note(
     if reading:
         resolver = links.Resolver(tree)
         html = markdown.render(
-            note.body, lambda key: resolver.resolve(key, note.folder_id)
+            note.body,
+            lambda key: resolver.resolve(key, note.folder_id),
+            _embedder(note, attached),
         )
     context = {
         "note": note,
@@ -767,7 +769,10 @@ def _note(
         "error": error,
         "max_title": service.MAX_TITLE_LENGTH,
         "max_body": service.MAX_BODY_LENGTH,
-        "attachments": [(item, screen.size_text(item.size)) for item in attached],
+        "attachments": [
+            (item, screen.size_text(item.size), item.content_type in files.IMAGES)
+            for item in attached
+        ],
     }
     return screen.render(
         request,
@@ -783,6 +788,22 @@ def _note(
 def _copy_title(title: str) -> str:
     keep = service.MAX_TITLE_LENGTH - len(COPY_SUFFIX)
     return title.strip()[:keep] + COPY_SUFFIX
+
+
+def _embedder(note: Note, attached: Sequence[Attachment]) -> markdown.Embed:
+    """Finds an ![[attachment]] of this note by its name, whatever the case."""
+    by_name = {item.name.lower(): item for item in attached}
+
+    def embed(name: str) -> markdown.Embedded | None:
+        item = by_name.get(name.strip().lower())
+        if item is None:
+            return None
+        return markdown.Embedded(
+            url=f"/notes/{note.id}/attachments/{item.id}",
+            image=item.content_type in files.IMAGES,
+        )
+
+    return embed
 
 
 def _conflict(
