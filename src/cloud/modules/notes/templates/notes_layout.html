@@ -67,6 +67,8 @@
           </ul>
         {% endif %}
       </nav>
+      <a class="trash-link" href="/notes/trash"
+         {%- if in_trash %} aria-current="page"{% endif %}>{{ icon("trash") }}Prullenbak</a>
       <p class="tree-status" id="tree-status" role="status"></p>
     </aside>
   </div>

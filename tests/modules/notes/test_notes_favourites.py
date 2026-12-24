@@ -15,7 +15,11 @@ from cloud.modules.identity.accounts import passwords
 from cloud.modules.identity.accounts import repo as accounts_repo
 from cloud.modules.identity.models import User
 from cloud.modules.notes import routes, service
-from cloud.modules.notes.errors import LimitReachedError, NoteNotFoundError
+from cloud.modules.notes.errors import (
+    FavouritesChangedError,
+    LimitReachedError,
+    NoteNotFoundError,
+)
 from identity_support import seed_user
 from web_support import ORIGIN, PASSWORD, Client, csrf_from
 
@@ -136,8 +140,9 @@ async def test_a_deleted_note_is_no_favourite(db: Conn, alice: User) -> None:
     await service.delete_note(db, alice.id, plan.id, base_revision=plan.revision)
 
     assert await favourites(db, alice) == []
+    # In the trash (N4e): it is a favourite again when it comes back.
     [(_, _, gone)] = await rows(db, plan.id)
-    assert gone  # a tombstone, for sync
+    assert not gone
 
 
 async def test_favourites_are_ones_own(db: Conn, alice: User, bob: User) -> None:
@@ -146,6 +151,107 @@ async def test_favourites_are_ones_own(db: Conn, alice: User, bob: User) -> None
 
     assert await favourites(db, alice) == []
     assert await favourites(db, bob) == ["Van Bob"]
+
+
+# --- their order (N4d-2) -----------------------------------------------------------
+
+
+async def starred(conn: Conn, owner: User, *titles: str) -> list[uuid.UUID]:
+    ids = []
+    for title in titles:
+        note = await service.create_note(conn, owner.id, title=title, body="")
+        await service.set_favourite(conn, owner.id, note.id, on=True)
+        ids.append(note.id)
+    return ids
+
+
+async def test_favourites_take_the_order_given(db: Conn, alice: User) -> None:
+    een, twee, drie = await starred(db, alice, "Een", "Twee", "Drie")
+
+    await service.order_favourites(db, alice.id, [drie, een, twee])
+
+    assert await favourites(db, alice) == ["Drie", "Een", "Twee"]
+    # A new one still goes at the end.
+    await starred(db, alice, "Vier")
+    assert await favourites(db, alice) == ["Drie", "Een", "Twee", "Vier"]
+
+
+async def test_only_what_moved_gets_a_new_revision(db: Conn, alice: User) -> None:
+    """Synced (ADR-0002): a client then fetches only the rows that changed."""
+    een, twee, drie = await starred(db, alice, "Een", "Twee", "Drie")
+    [(_, before, _)] = await rows(db, een)
+
+    await service.order_favourites(db, alice.id, [een, drie, twee])
+
+    [(_, after, _)] = await rows(db, een)
+    assert after == before
+    [(_, moved, _)] = await rows(db, drie)
+    assert moved > before
+
+
+async def test_the_same_order_changes_nothing(db: Conn, alice: User) -> None:
+    een, twee = await starred(db, alice, "Een", "Twee")
+    [(_, before, _)] = await rows(db, twee)
+
+    await service.order_favourites(db, alice.id, [een, twee])
+
+    [(_, after, _)] = await rows(db, twee)
+    assert after == before
+    cursor = await db.execute(
+        "SELECT count(*) FROM audit_events WHERE action = 'notes.favourites_ordered'"
+    )
+    assert await cursor.fetchone() == (0,)
+
+
+async def test_an_order_is_audited_without_titles(db: Conn, alice: User) -> None:
+    een, twee = await starred(db, alice, "Een", "Twee")
+
+    await service.order_favourites(db, alice.id, [twee, een])
+
+    cursor = await db.execute(
+        "SELECT target_id, details::text FROM audit_events"
+        " WHERE action = 'notes.favourites_ordered'"
+    )
+    assert await cursor.fetchall() == [(str(alice.id), "{}")]
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        "missing",  # one was added elsewhere, after the page was loaded
+        "extra",  # one was taken off elsewhere
+        "twice",
+        "not a favourite",
+    ],
+)
+async def test_an_order_of_other_favourites_is_refused(
+    db: Conn, alice: User, order: str
+) -> None:
+    een, twee, drie = await starred(db, alice, "Een", "Twee", "Drie")
+    loose = await service.create_note(db, alice.id, title="Los", body="")
+    given = {
+        "missing": [twee, een],
+        "extra": [drie, twee, een, uuid.uuid7()],
+        "twice": [drie, twee, twee],
+        "not a favourite": [drie, twee, loose.id],
+    }[order]
+
+    with pytest.raises(FavouritesChangedError):
+        await service.order_favourites(db, alice.id, given)
+
+    assert await favourites(db, alice) == ["Een", "Twee", "Drie"]
+
+
+async def test_someone_elses_favourites_are_not_ordered(
+    db: Conn, alice: User, bob: User
+) -> None:
+    een, twee = await starred(db, alice, "Een", "Twee")
+    await starred(db, bob, "Van Bob")
+
+    with pytest.raises(FavouritesChangedError):
+        await service.order_favourites(db, bob.id, [twee, een])
+
+    assert await favourites(db, alice) == ["Een", "Twee"]
 
 
 # --- the route ---------------------------------------------------------------------
@@ -269,3 +375,109 @@ async def test_the_limit_is_said(
 
     assert status == 400
     assert json.loads(body)["error"] == routes.TOO_MANY_FAVOURITES
+
+
+async def order(
+    client: Client, ids: list[str], headers: list[tuple[bytes, bytes]]
+) -> tuple[int, bytes, Mapping[str, str]]:
+    token = await csrf_from(await client.get("/notes"))
+    fields = [("csrf_token", token), *(("note_id", i) for i in ids)]
+    response = await client.post("/notes/favourites/order", fields, headers)
+    return response.status, response.body, response.headers
+
+
+async def test_dragged_favourites_show_in_their_order(
+    client: Client, username: str
+) -> None:
+    await client.login(username)
+    een, twee = await new_note(client, "Een"), await new_note(client, "Twee")
+    await favourite(client, een, "1", JSON)
+    await favourite(client, twee, "1", JSON)
+
+    status, body, _ = await order(client, [str(twee), str(een)], JSON)
+
+    assert status == 200
+    assert json.loads(body) == {"ordered": True}
+    page = (await client.get("/notes")).body
+    first = f'favourite-item" href="/notes/{twee}"'.encode()
+    assert page.index(first) < page.index(
+        f'favourite-item" href="/notes/{een}"'.encode()
+    )
+
+
+async def test_an_order_without_a_script_goes_back(
+    client: Client, username: str
+) -> None:
+    await client.login(username)
+    een = await new_note(client, "Een")
+    await favourite(client, een, "1", JSON)
+
+    status, _, headers = await order(client, [str(een)], [(b"origin", ORIGIN)])
+
+    assert status == 303
+    assert headers["location"] == "/notes"
+
+
+async def test_an_order_that_is_out_of_date_is_a_conflict(
+    client: Client, username: str
+) -> None:
+    await client.login(username)
+    een, twee = await new_note(client, "Een"), await new_note(client, "Twee")
+    await favourite(client, een, "1", JSON)
+    await favourite(client, twee, "1", JSON)
+
+    status, body, _ = await order(client, [str(twee)], JSON)
+
+    assert status == 409
+    assert json.loads(body)["error"] == routes.FAVOURITES_CHANGED
+
+
+@pytest.mark.parametrize("note_id", ["", "plan", f"{uuid.uuid7()}x", "1" * 36])
+async def test_an_order_names_notes_by_uuid(
+    client: Client, username: str, note_id: str
+) -> None:
+    await client.login(username)
+
+    status, _, _ = await order(client, [note_id], JSON)
+
+    assert status == 400
+
+
+async def test_an_order_is_at_most_as_long_as_the_limit(
+    client: Client, username: str
+) -> None:
+    await client.login(username)
+    ids = [str(uuid.uuid7()) for _ in range(service.MAX_FAVOURITES + 1)]
+
+    status, _, _ = await order(client, ids, JSON)
+
+    assert status == 400
+
+
+async def test_someone_elses_favourites_cannot_be_ordered(
+    client: Client, username: str, other: Client, other_username: str
+) -> None:
+    await other.login(other_username)
+    theirs = await new_note(other, "Van een ander")
+    await favourite(other, theirs, "1", JSON)
+    await client.login(username)
+
+    status, _, _ = await order(client, [str(theirs)], JSON)
+
+    assert status == 409
+
+
+async def test_an_order_needs_the_csrf_token(client: Client, username: str) -> None:
+    await client.login(username)
+
+    response = await client.post(
+        "/notes/favourites/order", [("note_id", str(uuid.uuid7()))], JSON
+    )
+
+    assert response.status == 403
+
+
+async def test_an_order_needs_a_login(client: Client) -> None:
+    response = await client.post("/notes/favourites/order", [("csrf_token", "x")], JSON)
+
+    assert response.status in (302, 303, 403)

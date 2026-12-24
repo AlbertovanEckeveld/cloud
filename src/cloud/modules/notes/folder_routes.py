@@ -21,7 +21,6 @@ from cloud.core.auth import current_user
 from cloud.modules.notes import screen, service
 from cloud.modules.notes.errors import (
     FolderConflictError,
-    FolderNotEmptyError,
     FolderNotFoundError,
     InvalidMoveError,
     InvalidNoteError,
@@ -35,7 +34,6 @@ NAME_INVALID = (
     f"{service.MAX_FOLDER_NAME_LENGTH} tekens, zonder [ ] # ^ | \\ /."
 )
 NAME_TAKEN = "Er staat al een map met deze naam op die plek."
-NOT_EMPTY = "Deze map is niet leeg. Verplaats of verwijder eerst wat erin staat."
 INVALID_MOVE = (
     "Een map kan niet in zichzelf of in een map daaronder, "
     f"en mappen gaan hooguit {service.MAX_FOLDER_DEPTH} diep."
@@ -48,7 +46,6 @@ type Refusal = (
     InvalidNoteError
     | NameTakenError
     | InvalidMoveError
-    | FolderNotEmptyError
     | LimitReachedError
     | FolderNotFoundError
 )
@@ -133,14 +130,24 @@ async def move(request: Request) -> Response:
 
 
 async def delete(request: Request) -> Response:
-    async def change(
-        conn: service.Conn, owner: uuid.UUID, folder_id: uuid.UUID, form: FormData
-    ) -> None:
-        await service.delete_folder(
-            conn, owner, folder_id, base_revision=screen.revision(form)
-        )
-
-    return await _change(request, change, max_fields=2)
+    """Into the trash with everything in it; the answer names the batch, for
+    "Ongedaan maken"."""
+    user = current_user(request)
+    if user is None:
+        return screen.to_login()
+    folder_id: uuid.UUID = request.path_params["folder_id"]
+    form = await web.checked_form(request, max_fields=2)
+    revision = screen.revision(form)
+    try:
+        async with screen.pool(request).connection() as conn:
+            batch = await service.delete_folder(
+                conn, user.id, folder_id, base_revision=revision
+            )
+    except FolderNotFoundError:
+        raise HTTPException(status_code=404) from None
+    except FolderConflictError:
+        return screen.json({"error": CHANGED}, 409)
+    return screen.json({"trash": str(batch)})
 
 
 # --- helpers -------------------------------------------------------------------
@@ -170,7 +177,6 @@ async def _change(request: Request, change: Change, *, max_fields: int) -> Respo
         InvalidNoteError,
         NameTakenError,
         InvalidMoveError,
-        FolderNotEmptyError,
     ) as refused:
         return screen.json({"error": _message(refused)}, 400)
     if changed is None:
@@ -195,8 +201,6 @@ def _message(refused: Refusal) -> str:
             return NAME_TAKEN
         case InvalidMoveError():
             return INVALID_MOVE
-        case FolderNotEmptyError():
-            return NOT_EMPTY
         case LimitReachedError():
             return TOO_MANY
         case FolderNotFoundError():
