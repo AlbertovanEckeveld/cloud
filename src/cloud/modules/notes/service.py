@@ -85,6 +85,11 @@ TRASH_DAYS = 30
 MAX_ATTACHMENT_SIZE = 20 * 1024 * 1024
 MAX_ATTACHMENTS = 100
 MAX_ATTACHMENT_BYTES = 1024 * 1024 * 1024
+# The daily note (N6c): its folder at the top, and the template it starts
+# from if there is one.
+DAILY_FOLDER = "Dagboek"
+DAILY_TEMPLATE = "Dagnotitie"
+MAX_DAILY_TRIES = 2
 # Versions (N6a): while one types (a save each second) one version in this
 # time is enough; and at most so many per note, the newest.
 VERSION_EVERY = timedelta(minutes=10)
@@ -166,6 +171,57 @@ async def create_untitled_note(
                 conn, owner_id, title=title, body=body(title), folder_id=folder_id
             )
     raise LimitReachedError
+
+
+async def daily_note(conn: Conn, owner_id: uuid.UUID, *, now: datetime) -> Note:
+    """Today's note (N6c): "2026-03-07" in the top folder "Dagboek"; made,
+    with the folder if need be, the first time it is asked for, from the
+    template "Dagnotitie" if there is one. `now`: in the installation's time
+    zone (the route knows it).
+
+    One transaction: at a limit nothing is made, not even the folder.
+    """
+    title = now.date().isoformat()
+    async with conn.transaction():
+        # Twice at most: a second request may make the folder or the note
+        # between our look and our insert; then we find it the next time.
+        for _ in range(MAX_DAILY_TRIES):
+            try:
+                return await _daily_note(conn, owner_id, title, now)
+            except NameTakenError:
+                continue
+    raise NameTakenError
+
+
+async def _daily_note(
+    conn: Conn, owner_id: uuid.UUID, title: str, now: datetime
+) -> Note:
+    of = await tree(conn, owner_id)
+    name = DAILY_FOLDER.lower()
+    node = next((n for n in of.folders if n.folder.name.lower() == name), None)
+    if node is None:
+        folder_id = (await create_folder(conn, owner_id, name=DAILY_FOLDER)).id
+    else:
+        folder_id = node.folder.id
+        written = next((n for n in node.notes if n.title.lower() == title), None)
+        if written is not None:
+            return await get_note(conn, owner_id, written.id)
+    text = ""
+    template = next(
+        (
+            t
+            for t in await templates(conn, owner_id)
+            if t.title.lower() == DAILY_TEMPLATE.lower()
+        ),
+        None,
+    )
+    if template is not None:
+        text = note_templates.fill(
+            (await get_note(conn, owner_id, template.id)).body, title=title, now=now
+        )
+    return await create_note(
+        conn, owner_id, title=title, body=text, folder_id=folder_id
+    )
 
 
 async def templates(conn: Conn, owner_id: uuid.UUID) -> list[NoteSummary]:

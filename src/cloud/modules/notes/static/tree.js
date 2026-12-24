@@ -185,6 +185,24 @@ function start(nav) {
     });
   }
 
+  // The buttons above the tree (a new note, today's note): the editor saves
+  // first, instead of the browser asking whether to leave the page. On the
+  // document: the header is swapped after a change (refresh).
+  document.addEventListener("submit", (event) => {
+    const form = event.target.closest('.tree-header form[method="post"]');
+    if (!form) {
+      return;
+    }
+    event.preventDefault();
+    const fields = Object.fromEntries(new FormData(form));
+    delete fields.csrf_token; // post() adds it
+    act(async () => {
+      await saveEditor();
+      const answer = await post(form.action, fields);
+      location.assign(answer.url);
+    });
+  });
+
   // The templates, as the server marked them in the tree: one entry each.
   function fromTemplates(folderId) {
     const found = [...nav.querySelectorAll('a.tree-item[data-template="true"]')]

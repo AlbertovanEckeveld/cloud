@@ -334,6 +334,17 @@ wordt nooit stil overschreven.
     nooit iets uit. Datum en tijd komen uit `CLOUD_TIMEZONE` (standaard
     Europe/Amsterdam), nooit uit de klok van de client. Een ongeldige
     tijdzone stopt de app bij het starten.
+- **Dagnotitie** (N6c): de knop met de kalender boven de boom opent de
+  notitie van vandaag, "2026-03-07", in de map "Dagboek" op het hoogste
+  niveau (hoofdletters tellen niet). De eerste keer maakt hij die, met de
+  map als die er nog niet is, en met de tekst van het sjabloon
+  "Dagnotitie" als dat bestaat.
+  - "Vandaag" komt uit `CLOUD_TIMEZONE`, nooit uit de klok van de client.
+  - `POST /notes/today`: een POST, want de eerste klik maakt iets. Alles in
+    één transactie: bij een limiet wordt niets gemaakt, ook de map niet.
+    Twee verzoeken tegelijk vinden via de unieke titel dezelfde notitie.
+  - Een dagnotitie in de prullenbak blijft daar; vandaag krijgt een nieuwe.
+  - Met JS slaat de editor eerst op, ook bij "Nieuwe notitie" ernaast.
 - **Links in de editor** (N3b, `static/notes/editor-links.js`):
   - na `[[` een lijst van je notities. De titel alleen als de server de
     notitie daarmee vindt, anders het pad; de lijst komt uit de boom op de
