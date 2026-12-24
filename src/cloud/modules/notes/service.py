@@ -56,10 +56,12 @@ from cloud.modules.notes.models import (
     FolderNode,
     Note,
     NoteSummary,
+    NoteVersion,
     TagCount,
     TrashBatch,
     Trashed,
     Tree,
+    VersionSummary,
 )
 
 type Conn = AsyncConnection[TupleRow]
@@ -83,6 +85,10 @@ TRASH_DAYS = 30
 MAX_ATTACHMENT_SIZE = 20 * 1024 * 1024
 MAX_ATTACHMENTS = 100
 MAX_ATTACHMENT_BYTES = 1024 * 1024 * 1024
+# Versions (N6a): while one types (a save each second) one version in this
+# time is enough; and at most so many per note, the newest.
+VERSION_EVERY = timedelta(minutes=10)
+MAX_VERSIONS = 100
 # Removing objects (N5c): a key queued this recently may be an upload still
 # being stored (20 MB, even over a slow line, takes minutes); and so many a
 # day, so that one run stays short.
@@ -231,8 +237,10 @@ async def update_note(
             )
         if note is None:
             raise await _why_note_unchanged(conn, owner_id, note_id)
-        await repo.replace_links(conn, owner_id, note.id, markdown.link_targets(body))
-        await repo.replace_tags(conn, owner_id, note.id, markdown.tags_of(body))
+        if current is not None and current.body != body:
+            # Saved over base_revision, so `current` is the text replaced.
+            await _keep_version(conn, owner_id, current, always=False)
+        await _text_changed(conn, owner_id, note.id, body)
         await _audit(conn, "notes.updated", owner_id, "note", note.id)
         relinked = () if plan is None else await _relink(conn, owner_id, plan)
     return Changed(note, relinked)
@@ -497,6 +505,73 @@ async def remove_queued_objects(conn: Conn, storage: Storage) -> None:
             # for tomorrow, rather than a failure logged for every key.
             return
         await repo.dequeue_removal(conn, key)
+
+
+async def versions(
+    conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID
+) -> list[VersionSummary]:
+    """Of one's own live note, newest first."""
+    await get_note(conn, owner_id, note_id)  # NoteNotFoundError otherwise
+    return await repo.versions(conn, owner_id, note_id)
+
+
+async def get_version(
+    conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID, version_id: uuid.UUID
+) -> NoteVersion:
+    found = await repo.get_version(conn, owner_id, note_id, version_id)
+    if found is None:
+        raise NoteNotFoundError
+    return found
+
+
+async def restore_version(
+    conn: Conn,
+    owner_id: uuid.UUID,
+    note_id: uuid.UUID,
+    version_id: uuid.UUID,
+    *,
+    base_revision: int,
+) -> Note:
+    """The text of a version back, the title as it is. What it replaces is
+    kept as a version first, so this can be undone the same way."""
+    async with conn.transaction():
+        version = await get_version(conn, owner_id, note_id, version_id)
+        current = await repo.get_note_for_update(conn, owner_id, note_id)
+        if current is None:
+            raise NoteNotFoundError
+        if current.revision != base_revision:
+            raise NoteConflictError(current)
+        body = _check_body(version.body)  # the limit may be lower by now
+        await _keep_version(conn, owner_id, current, always=True)
+        note = await repo.update_note(
+            conn, owner_id, note_id, base_revision, current.title, body
+        )
+        if note is None:  # locked since it was read: cannot happen
+            raise await _why_note_unchanged(conn, owner_id, note_id)
+        await _text_changed(conn, owner_id, note.id, body)
+        await _audit(conn, "notes.version_restored", owner_id, "note", note.id)
+    return note
+
+
+async def _keep_version(
+    conn: Conn, owner_id: uuid.UUID, before: Note, *, always: bool
+) -> None:
+    """`before`: the note as it was, just before its text changes."""
+    if not before.body:
+        return  # nothing to put back
+    if not always and await repo.version_kept_since(
+        conn, owner_id, before.id, VERSION_EVERY
+    ):
+        return
+    await repo.insert_version(conn, owner_id, before, MAX_VERSIONS)
+
+
+async def _text_changed(
+    conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID, body: str
+) -> None:
+    """What the text says, stored apart: its links and its tags."""
+    await repo.replace_links(conn, owner_id, note_id, markdown.link_targets(body))
+    await repo.replace_tags(conn, owner_id, note_id, markdown.tags_of(body))
 
 
 async def backlinks(
@@ -857,6 +932,7 @@ async def _relink(
         # Too long: the note keeps its text; its links show as missing.
         if body == note.body or len(body) > MAX_BODY_LENGTH:
             continue
+        await _keep_version(conn, owner_id, note, always=True)
         await repo.set_body(conn, owner_id, note.id, body)
         await repo.replace_links(conn, owner_id, note.id, markdown.link_targets(body))
         await _audit(conn, "notes.links_updated", owner_id, "note", note.id)

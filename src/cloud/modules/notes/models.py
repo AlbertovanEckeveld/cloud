@@ -106,3 +106,21 @@ class Attachment:
     size: int
     sha256: str  # hex; lets a client check what it synced (ADR-0002)
     revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class VersionSummary:
+    """A line in the list of versions: without the text."""
+
+    id: uuid.UUID
+    saved_at: datetime  # when this text was saved
+
+
+@dataclass(frozen=True, slots=True)
+class NoteVersion:
+    """A note's text as it was (N6a)."""
+
+    id: uuid.UUID
+    note_id: uuid.UUID
+    body: str
+    saved_at: datetime

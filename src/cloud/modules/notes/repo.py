@@ -16,8 +16,10 @@ from cloud.modules.notes.models import (
     Folder,
     Note,
     NoteSummary,
+    NoteVersion,
     TagCount,
     Trashed,
+    VersionSummary,
 )
 
 type Conn = AsyncConnection[TupleRow]
@@ -378,6 +380,11 @@ async def purge_trash(conn: Conn, owner_id: uuid.UUID, older_than: timedelta) ->
         " trashed_at = NULL, trash_batch = NULL"
         " WHERE owner_id = %s AND deleted_at IS NULL AND trashed_at <= now() - %s",
         [owner_id, older_than],
+    )
+    # Their versions keep the text the tombstone no longer has: gone too.
+    await conn.execute(
+        "DELETE FROM note_versions WHERE owner_id = %s AND note_id = ANY(%s)",
+        [owner_id, gone],
     )
     # Their attachments too: tombstones, and so queued for removal (028).
     await conn.execute(
@@ -817,3 +824,65 @@ async def queued_removals(
         [older_than, limit],
     )
     return [r[0] for r in await cursor.fetchall()]
+
+
+# --- versions (N6a) ---------------------------------------------------------------
+
+
+async def version_kept_since(
+    conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID, since: timedelta
+) -> bool:
+    cursor = await conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM note_versions WHERE owner_id = %s"
+        " AND note_id = %s AND created_at > now() - %s)",
+        [owner_id, note_id, since],
+    )
+    row = await cursor.fetchone()
+    return row is not None and bool(row[0])
+
+
+async def insert_version(
+    conn: Conn, owner_id: uuid.UUID, note: Note, keep: int
+) -> None:
+    """The note's text as it is now; then only the newest `keep` stay."""
+    await conn.execute(
+        "INSERT INTO note_versions (id, owner_id, note_id, body, saved_at,"
+        " created_at, updated_at) VALUES (%s, %s, %s, %s, %s, now(), now())",
+        [uuid.uuid7(), owner_id, note.id, note.body, note.updated_at],
+    )
+    await conn.execute(
+        "DELETE FROM note_versions WHERE owner_id = %s AND note_id = %s"
+        " AND id NOT IN (SELECT id FROM note_versions"
+        " WHERE owner_id = %s AND note_id = %s"
+        " ORDER BY created_at DESC, id DESC LIMIT %s)",
+        [owner_id, note.id, owner_id, note.id, keep],
+    )
+
+
+async def versions(
+    conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID
+) -> list[VersionSummary]:
+    """Newest first; only of a live note (the caller checked it is)."""
+    cursor = await conn.execute(
+        "SELECT id, saved_at FROM note_versions WHERE owner_id = %s"
+        " AND note_id = %s ORDER BY created_at DESC, id DESC",
+        [owner_id, note_id],
+    )
+    return [VersionSummary(id=r[0], saved_at=r[1]) for r in await cursor.fetchall()]
+
+
+async def get_version(
+    conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID, version_id: uuid.UUID
+) -> NoteVersion | None:
+    """One's own version of one's own live note, not in the trash."""
+    cursor = await conn.execute(
+        "SELECT v.id, v.note_id, v.body, v.saved_at FROM note_versions AS v"
+        " JOIN notes AS n ON n.id = v.note_id AND n.owner_id = v.owner_id"
+        " WHERE v.id = %s AND v.owner_id = %s AND v.note_id = %s"
+        " AND n.deleted_at IS NULL AND n.trashed_at IS NULL",
+        [version_id, owner_id, note_id],
+    )
+    row = await cursor.fetchone()
+    if row is None:
+        return None
+    return NoteVersion(id=row[0], note_id=row[1], body=row[2], saved_at=row[3])

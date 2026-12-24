@@ -1,0 +1,58 @@
+{#- A note's versions (N6a): which, how one differs from the text now, and
+    putting it back. No script: links and one plain form. -#}
+{% extends "notes_layout.html" %}
+{% from "_components.html" import alert, empty %}
+{% from "_icon.html" import icon %}
+{% block title %}Versies van {{ note.title }}{% endblock %}
+{% block pane %}
+  <header class="page-header page-header-actions">
+    <h1>Versies van {{ note.title }}</h1>
+    <a class="button button-secondary" href="/notes/{{ note.id }}">{{ icon("arrow-left") }}<span>Terug naar de notitie</span></a>
+  </header>
+  {% if error %}{% call alert("error") %}{{ error }}{% endcall %}{% endif %}
+  {% if not versions %}
+    {% call empty() %}Nog geen eerdere versies. Een versie wordt bewaard als je de tekst wijzigt, hooguit één per tien minuten.{% endcall %}
+  {% else %}
+    <div class="versions">
+      <nav class="version-list" aria-label="Versies">
+        <ol>
+          {% for item in versions %}
+            <li><a href="/notes/{{ note.id }}/versions?version={{ item.id }}"
+                   {%- if version and item.id == version.id %} aria-current="page"{% endif %}>
+              {{- item.saved_at.strftime("%d-%m-%Y %H:%M") }}</a></li>
+          {% endfor %}
+        </ol>
+      </nav>
+      {% if version %}
+        <section class="version" aria-labelledby="version-heading">
+          <h2 id="version-heading">Versie van {{ version.saved_at.strftime("%d-%m-%Y %H:%M") }}</h2>
+          {% if lines == [] %}
+            <p class="item-meta">Gelijk aan de tekst zoals die nu is.</p>
+          {% else %}
+            {% if lines is none %}
+              <p class="item-meta">Te lang om te vergelijken; dit is de tekst van deze versie.</p>
+              <pre class="diff">{{ version.body }}</pre>
+            {% else %}
+              <p class="item-meta">Wat terugzetten verandert: <del>weg</del> uit de tekst nu, <ins>terug</ins> uit deze versie.</p>
+              <pre class="diff">
+                {%- for line in lines -%}
+                  {%- if line.kind == "removed" %}<del>{{ line.text }}</del>
+                  {%- elif line.kind == "added" %}<ins>{{ line.text }}</ins>
+                  {%- elif line.kind == "gap" %}<span class="diff-gap">⋯</span>
+                  {%- else %}<span>{{ line.text }}</span>
+                  {%- endif %}
+                {%- endfor -%}
+              </pre>
+            {% endif %}
+            <form class="actions" method="post" action="/notes/{{ note.id }}/versions/{{ version.id }}/restore">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="revision" value="{{ note.revision }}">
+              <button type="submit">{{ icon("history") }}<span>Deze versie terugzetten</span></button>
+              <span class="item-meta">De tekst van nu wordt eerst als versie bewaard; de titel blijft.</span>
+            </form>
+          {% endif %}
+        </section>
+      {% endif %}
+    </div>
+  {% endif %}
+{% endblock %}
