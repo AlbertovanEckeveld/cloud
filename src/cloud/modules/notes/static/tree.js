@@ -19,19 +19,26 @@ function start(nav) {
   const currentNote = editing ? editing.action.split("/").pop() : null;
   const menu = contextMenu();
   let statusTimer = null;
-  // A message for after a reload, which would otherwise wipe it.
+  // A message for after a reload, which would otherwise wipe it; and after
+  // a delete, the batch to take out of the trash again (N4e).
   const CARRIED = "notes:status";
+  const CARRIED_UNDO = "notes:undo";
 
   // --- small helpers ------------------------------------------------------
 
   class Problem extends Error {}
 
-  const say = (text, kind = "") => {
+  const say = (text, kind = "", undo = null) => {
     status.textContent = text; // textContent: never parsed as HTML
     status.dataset.kind = kind;
+    if (undo) {
+      const again = button("Ongedaan maken", "status-action");
+      again.addEventListener("click", () => restore(undo));
+      status.append(" ", again);
+    }
     clearTimeout(statusTimer);
     if (text) {
-      statusTimer = setTimeout(() => say(""), 6000);
+      statusTimer = setTimeout(() => say(""), undo ? 15000 : 6000);
     }
   };
 
@@ -146,9 +153,11 @@ function start(nav) {
 
   function sayCarried() {
     const carried = sessionStorage.getItem(CARRIED);
+    const undo = sessionStorage.getItem(CARRIED_UNDO);
+    sessionStorage.removeItem(CARRIED_UNDO);
     if (carried) {
       sessionStorage.removeItem(CARRIED);
-      say(carried);
+      say(carried, "", undo);
     }
   }
 
@@ -171,24 +180,40 @@ function start(nav) {
     }
   }
 
+  // Into the trash, without asking first: "Ongedaan maken" takes it out.
   function remove(item) {
     const { kind, id, name } = info(item);
-    if (kind === "note" && !confirm(`"${name}" verwijderen? Dit kan niet ongedaan worden.`)) {
-      return;
-    }
+    // What is open here, if it goes too: this note, or a folder (in) this one.
+    const inside = (target) =>
+      target === id ||
+      (kind === "folder" &&
+        item.closest("details").querySelector(`[data-id="${CSS.escape(target)}"]`) !== null);
+    const openFolder = location.pathname.match(/^\/notes\/folders\/([^/]+)$/);
     act(async () => {
-      if (id === currentNote && !(await saveEditor())) {
+      if (currentNote && inside(currentNote) && !(await saveEditor())) {
         return;
       }
       const revision = item.dataset.revision; // after the editor's save
       const url = kind === "note" ? `/notes/${id}/delete` : `/notes/folders/${id}/delete`;
-      await post(url, { revision });
-      const gone = id === currentNote || location.pathname === `/notes/folders/${id}`;
+      const { trash } = await post(url, { revision });
+      const what = kind === "note" ? `"${name}"` : `De map "${name}"`;
+      sessionStorage.setItem(CARRIED, `${what} staat in de prullenbak.`);
+      sessionStorage.setItem(CARRIED_UNDO, trash);
+      const gone = (currentNote && inside(currentNote)) || (openFolder && inside(openFolder[1]));
       if (gone) {
         location.assign("/notes");
       } else {
         await refresh(id);
       }
+    });
+  }
+
+  function restore(batch) {
+    act(async () => {
+      say("");
+      await post(`/notes/trash/${encodeURIComponent(batch)}/restore`, {});
+      sessionStorage.setItem(CARRIED, "Teruggezet.");
+      await refresh(null);
     });
   }
 
@@ -748,6 +773,19 @@ function start(nav) {
   });
 
   // --- buttons elsewhere on the page --------------------------------------
+
+  // The note's own ⋯ menu on its page: the same delete, with its undo.
+  const deleteForm = document.querySelector('#note-menu form[action$="/delete"]');
+  deleteForm?.addEventListener("submit", (event) => {
+    const item = nav.querySelector(
+      `.tree-item[data-kind="note"][data-id="${CSS.escape(currentNote || "")}"]`,
+    );
+    if (item) {
+      event.preventDefault();
+      document.getElementById("note-menu").hidePopover();
+      remove(item);
+    }
+  });
 
   // Delegated: the tree's header is replaced after a change.
   document.addEventListener("click", (event) => {

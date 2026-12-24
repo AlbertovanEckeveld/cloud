@@ -23,10 +23,6 @@ class InvalidMoveError(Exception):
     """A folder cannot go into itself or a folder inside it, or this deep."""
 
 
-class FolderNotEmptyError(Exception):
-    """Only an empty folder can be deleted (until there is a trash)."""
-
-
 class LimitReachedError(Exception):
     """The user has the maximum number of notes or folders."""
 

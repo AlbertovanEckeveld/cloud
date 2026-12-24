@@ -24,20 +24,25 @@ class Lock(StrEnum):
 # One complete query per lock: no SQL is ever put together from parts.
 _GET_FOLDER = {
     Lock.NONE: "SELECT id, parent_id, name, revision FROM note_folders"
-    " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL",
+    " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL AND trashed_at IS NULL",
     Lock.SHARE: "SELECT id, parent_id, name, revision FROM note_folders"
-    " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL FOR SHARE",
+    " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL"
+    " AND trashed_at IS NULL FOR SHARE",
     Lock.UPDATE: "SELECT id, parent_id, name, revision FROM note_folders"
-    " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL FOR UPDATE",
+    " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL"
+    " AND trashed_at IS NULL FOR UPDATE",
 }
 _ALL_FOLDERS = {
     Lock.NONE: "SELECT id, parent_id, name, revision FROM note_folders"
-    " WHERE owner_id = %s AND deleted_at IS NULL ORDER BY lower(name), id",
+    " WHERE owner_id = %s AND deleted_at IS NULL"
+    " AND trashed_at IS NULL ORDER BY lower(name), id",
     Lock.SHARE: "SELECT id, parent_id, name, revision FROM note_folders"
-    " WHERE owner_id = %s AND deleted_at IS NULL ORDER BY lower(name), id"
+    " WHERE owner_id = %s AND deleted_at IS NULL"
+    " AND trashed_at IS NULL ORDER BY lower(name), id"
     " FOR SHARE",
     Lock.UPDATE: "SELECT id, parent_id, name, revision FROM note_folders"
-    " WHERE owner_id = %s AND deleted_at IS NULL ORDER BY lower(name), id"
+    " WHERE owner_id = %s AND deleted_at IS NULL"
+    " AND trashed_at IS NULL ORDER BY lower(name), id"
     " FOR UPDATE",
 }
 
@@ -90,7 +95,8 @@ async def insert_note(
 async def get_note(conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID) -> Note | None:
     cursor = await conn.execute(
         "SELECT id, folder_id, title, body, revision, updated_at FROM notes"
-        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL",
+        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL"
+        " AND trashed_at IS NULL",
         [note_id, owner_id],
     )
     row = await cursor.fetchone()
@@ -102,7 +108,8 @@ async def get_note_for_update(
 ) -> Note | None:
     cursor = await conn.execute(
         "SELECT id, folder_id, title, body, revision, updated_at FROM notes"
-        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL FOR UPDATE",
+        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL"
+        " AND trashed_at IS NULL FOR UPDATE",
         [note_id, owner_id],
     )
     row = await cursor.fetchone()
@@ -116,13 +123,15 @@ async def set_body(
     check, as the row is locked since it was read."""
     await conn.execute(
         "UPDATE notes SET body = %s"
-        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL",
+        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL"
+        " AND trashed_at IS NULL",
         [body, note_id, owner_id],
     )
 
 
 async def count_notes(conn: Conn, owner_id: uuid.UUID) -> int:
     cursor = await conn.execute(
+        # With the trash: what is in it counts too, until it is emptied.
         "SELECT count(*) FROM notes WHERE owner_id = %s AND deleted_at IS NULL",
         [owner_id],
     )
@@ -136,7 +145,8 @@ async def titles_in_folder(
     """The live titles in one folder (None: the top), in lower case."""
     cursor = await conn.execute(
         "SELECT lower(title) FROM notes WHERE owner_id = %s"
-        " AND folder_id IS NOT DISTINCT FROM %s AND deleted_at IS NULL",
+        " AND folder_id IS NOT DISTINCT FROM %s AND deleted_at IS NULL"
+        " AND trashed_at IS NULL",
         [owner_id, folder_id],
     )
     return {r[0] for r in await cursor.fetchall()}
@@ -148,7 +158,7 @@ async def list_notes(
     # By revision: it rises with every change, also within one transaction.
     cursor = await conn.execute(
         "SELECT id, folder_id, title, revision, updated_at FROM notes"
-        " WHERE owner_id = %s AND deleted_at IS NULL"
+        " WHERE owner_id = %s AND deleted_at IS NULL AND trashed_at IS NULL"
         " ORDER BY revision DESC LIMIT %s OFFSET %s",
         [owner_id, limit, offset],
     )
@@ -159,7 +169,8 @@ async def all_notes(conn: Conn, owner_id: uuid.UUID) -> list[NoteSummary]:
     """Every live note, by title: for the tree."""
     cursor = await conn.execute(
         "SELECT id, folder_id, title, revision, updated_at FROM notes"
-        " WHERE owner_id = %s AND deleted_at IS NULL ORDER BY lower(title), id",
+        " WHERE owner_id = %s AND deleted_at IS NULL"
+        " AND trashed_at IS NULL ORDER BY lower(title), id",
         [owner_id],
     )
     return [_summary(r) for r in await cursor.fetchall()]
@@ -173,7 +184,8 @@ async def search_notes(
     cursor = await conn.execute(
         "SELECT id, folder_id, title, revision, updated_at"
         " FROM notes, websearch_to_tsquery('dutch', %s) AS query"
-        " WHERE owner_id = %s AND deleted_at IS NULL AND search @@ query"
+        " WHERE owner_id = %s AND deleted_at IS NULL"
+        " AND trashed_at IS NULL AND search @@ query"
         " ORDER BY ts_rank(search, query) DESC, revision DESC"
         " LIMIT %s OFFSET %s",
         [query, owner_id, limit, offset],
@@ -193,7 +205,8 @@ async def update_note(
     since `base_revision`: the service tells these apart."""
     cursor = await conn.execute(
         "UPDATE notes SET title = %s, body = %s"
-        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL AND revision = %s"
+        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL"
+        " AND trashed_at IS NULL AND revision = %s"
         " RETURNING id, folder_id, title, body, revision, updated_at",
         [title, body, note_id, owner_id, base_revision],
     )
@@ -206,7 +219,8 @@ async def rename_note(
 ) -> Note | None:
     cursor = await conn.execute(
         "UPDATE notes SET title = %s"
-        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL AND revision = %s"
+        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL"
+        " AND trashed_at IS NULL AND revision = %s"
         " RETURNING id, folder_id, title, body, revision, updated_at",
         [title, note_id, owner_id, base_revision],
     )
@@ -223,7 +237,8 @@ async def move_note(
 ) -> Note | None:
     cursor = await conn.execute(
         "UPDATE notes SET folder_id = %s"
-        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL AND revision = %s"
+        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL"
+        " AND trashed_at IS NULL AND revision = %s"
         " RETURNING id, folder_id, title, body, revision, updated_at",
         [folder_id, note_id, owner_id, base_revision],
     )
@@ -231,16 +246,100 @@ async def move_note(
     return None if row is None else _note(row)
 
 
-async def delete_note(
-    conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID, base_revision: int
+async def trash_note(
+    conn: Conn,
+    owner_id: uuid.UUID,
+    note_id: uuid.UUID,
+    base_revision: int,
+    batch: uuid.UUID,
 ) -> bool:
-    # A tombstone: the row stays for offline clients, the content goes.
+    """Into the trash, with its content (and its links, tags and favourite)."""
     cursor = await conn.execute(
-        "UPDATE notes SET title = '', body = '', deleted_at = now()"
-        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL AND revision = %s",
-        [note_id, owner_id, base_revision],
+        "UPDATE notes SET trashed_at = now(), trash_batch = %s"
+        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL"
+        " AND trashed_at IS NULL AND revision = %s",
+        [batch, note_id, owner_id, base_revision],
     )
     return cursor.rowcount == 1
+
+
+# --- the trash -------------------------------------------------------------------
+
+
+async def trashed_notes(
+    conn: Conn, owner_id: uuid.UUID, batch: uuid.UUID
+) -> list[Note]:
+    cursor = await conn.execute(
+        "SELECT id, folder_id, title, body, revision, updated_at FROM notes"
+        " WHERE owner_id = %s AND trash_batch = %s AND deleted_at IS NULL"
+        " AND trashed_at IS NOT NULL FOR UPDATE",
+        [owner_id, batch],
+    )
+    return [_note(r) for r in await cursor.fetchall()]
+
+
+async def trashed_folders(
+    conn: Conn, owner_id: uuid.UUID, batch: uuid.UUID
+) -> list[Folder]:
+    cursor = await conn.execute(
+        "SELECT id, parent_id, name, revision FROM note_folders"
+        " WHERE owner_id = %s AND trash_batch = %s AND deleted_at IS NULL"
+        " AND trashed_at IS NOT NULL FOR UPDATE",
+        [owner_id, batch],
+    )
+    return [_folder(r) for r in await cursor.fetchall()]
+
+
+async def restore_note(
+    conn: Conn,
+    owner_id: uuid.UUID,
+    note_id: uuid.UUID,
+    folder_id: uuid.UUID | None,
+    title: str,
+) -> Note | None:
+    """Out of the trash, to this place under this title."""
+    cursor = await conn.execute(
+        "UPDATE notes SET trashed_at = NULL, trash_batch = NULL, folder_id = %s,"
+        " title = %s WHERE id = %s AND owner_id = %s AND deleted_at IS NULL"
+        " AND trashed_at IS NOT NULL"
+        " RETURNING id, folder_id, title, body, revision, updated_at",
+        [folder_id, title, note_id, owner_id],
+    )
+    row = await cursor.fetchone()
+    return None if row is None else _note(row)
+
+
+async def restore_folder(
+    conn: Conn,
+    owner_id: uuid.UUID,
+    folder_id: uuid.UUID,
+    parent_id: uuid.UUID | None,
+    name: str,
+) -> Folder | None:
+    """Out of the trash, to this place under this name."""
+    cursor = await conn.execute(
+        "UPDATE note_folders SET trashed_at = NULL, trash_batch = NULL,"
+        " parent_id = %s, name = %s WHERE id = %s AND owner_id = %s"
+        " AND deleted_at IS NULL AND trashed_at IS NOT NULL"
+        " RETURNING id, parent_id, name, revision",
+        [parent_id, name, folder_id, owner_id],
+    )
+    row = await cursor.fetchone()
+    return None if row is None else _folder(row)
+
+
+async def restore_batch(conn: Conn, owner_id: uuid.UUID, batch: uuid.UUID) -> None:
+    """The rest of a batch: inside what came back, where it was."""
+    await conn.execute(
+        "UPDATE note_folders SET trashed_at = NULL, trash_batch = NULL"
+        " WHERE owner_id = %s AND trash_batch = %s AND deleted_at IS NULL",
+        [owner_id, batch],
+    )
+    await conn.execute(
+        "UPDATE notes SET trashed_at = NULL, trash_batch = NULL"
+        " WHERE owner_id = %s AND trash_batch = %s AND deleted_at IS NULL",
+        [owner_id, batch],
+    )
 
 
 # --- favourites ------------------------------------------------------------------
@@ -253,6 +352,7 @@ async def favourites(conn: Conn, owner_id: uuid.UUID) -> list[NoteSummary]:
         " FROM note_favourites AS f JOIN notes AS n"
         " ON n.owner_id = f.owner_id AND n.id = f.note_id"
         " WHERE f.owner_id = %s AND f.deleted_at IS NULL AND n.deleted_at IS NULL"
+        " AND n.trashed_at IS NULL"
         " ORDER BY f.position, f.id",
         [owner_id],
     )
@@ -266,6 +366,7 @@ async def favourite_ids(conn: Conn, owner_id: uuid.UUID) -> list[uuid.UUID]:
         "SELECT f.note_id FROM note_favourites AS f JOIN notes AS n"
         " ON n.owner_id = f.owner_id AND n.id = f.note_id"
         " WHERE f.owner_id = %s AND f.deleted_at IS NULL AND n.deleted_at IS NULL"
+        " AND n.trashed_at IS NULL"
         " ORDER BY f.position, f.id FOR UPDATE OF f",
         [owner_id],
     )
@@ -375,7 +476,7 @@ async def tag_counts(conn: Conn, owner_id: uuid.UUID, *, limit: int) -> list[Tag
     cursor = await conn.execute(
         "SELECT t.tag, count(*) FROM note_tags AS t JOIN notes AS n"
         " ON n.owner_id = t.owner_id AND n.id = t.note_id"
-        " WHERE t.owner_id = %s AND n.deleted_at IS NULL"
+        " WHERE t.owner_id = %s AND n.deleted_at IS NULL AND n.trashed_at IS NULL"
         " GROUP BY t.tag ORDER BY t.tag LIMIT %s",
         [owner_id, limit],
     )
@@ -391,6 +492,7 @@ async def tagged_notes(
         " FROM note_tags AS t JOIN notes AS n"
         " ON n.owner_id = t.owner_id AND n.id = t.note_id"
         " WHERE t.owner_id = %s AND t.tag = %s AND n.deleted_at IS NULL"
+        " AND n.trashed_at IS NULL"
         " ORDER BY n.revision DESC LIMIT %s OFFSET %s",
         [owner_id, tag, limit, offset],
     )
@@ -406,6 +508,7 @@ async def linking_notes(
         " FROM note_links AS l JOIN notes AS n"
         " ON n.owner_id = l.owner_id AND n.id = l.source_id"
         " WHERE l.owner_id = %s AND l.target = ANY(%s) AND n.deleted_at IS NULL"
+        " AND n.trashed_at IS NULL"
         " ORDER BY lower(n.title), n.id LIMIT %s",
         [owner_id, targets, limit],
     )
@@ -449,18 +552,14 @@ async def all_folders(
     return [_folder(r) for r in await cursor.fetchall()]
 
 
-async def folder_is_empty(
-    conn: Conn, owner_id: uuid.UUID, folder_id: uuid.UUID
-) -> bool:
+async def count_folders(conn: Conn, owner_id: uuid.UUID) -> int:
+    """With what is in the trash, until it is emptied: like count_notes."""
     cursor = await conn.execute(
-        "SELECT NOT EXISTS (SELECT 1 FROM notes WHERE owner_id = %s"
-        " AND folder_id = %s AND deleted_at IS NULL)"
-        " AND NOT EXISTS (SELECT 1 FROM note_folders WHERE owner_id = %s"
-        " AND parent_id = %s AND deleted_at IS NULL)",
-        [owner_id, folder_id, owner_id, folder_id],
+        "SELECT count(*) FROM note_folders WHERE owner_id = %s AND deleted_at IS NULL",
+        [owner_id],
     )
     row = await cursor.fetchone()
-    return row is not None and bool(row[0])
+    return 0 if row is None else int(row[0])
 
 
 async def rename_folder(
@@ -468,7 +567,8 @@ async def rename_folder(
 ) -> Folder | None:
     cursor = await conn.execute(
         "UPDATE note_folders SET name = %s"
-        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL AND revision = %s"
+        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL"
+        " AND trashed_at IS NULL AND revision = %s"
         " RETURNING id, parent_id, name, revision",
         [name, folder_id, owner_id, base_revision],
     )
@@ -485,7 +585,8 @@ async def move_folder(
 ) -> Folder | None:
     cursor = await conn.execute(
         "UPDATE note_folders SET parent_id = %s"
-        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL AND revision = %s"
+        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL"
+        " AND trashed_at IS NULL AND revision = %s"
         " RETURNING id, parent_id, name, revision",
         [parent_id, folder_id, owner_id, base_revision],
     )
@@ -493,12 +594,20 @@ async def move_folder(
     return None if row is None else _folder(row)
 
 
-async def delete_folder(
-    conn: Conn, owner_id: uuid.UUID, folder_id: uuid.UUID, base_revision: int
-) -> bool:
-    cursor = await conn.execute(
-        "UPDATE note_folders SET name = '', deleted_at = now()"
-        " WHERE id = %s AND owner_id = %s AND deleted_at IS NULL AND revision = %s",
-        [folder_id, owner_id, base_revision],
+async def trash_folders(
+    conn: Conn, owner_id: uuid.UUID, folder_ids: list[uuid.UUID], batch: uuid.UUID
+) -> None:
+    """These folders and the notes in them, into the trash as one batch; what
+    is in it already stays in its own."""
+    await conn.execute(
+        "UPDATE note_folders SET trashed_at = now(), trash_batch = %s"
+        " WHERE owner_id = %s AND id = ANY(%s) AND deleted_at IS NULL"
+        " AND trashed_at IS NULL",
+        [batch, owner_id, folder_ids],
     )
-    return cursor.rowcount == 1
+    await conn.execute(
+        "UPDATE notes SET trashed_at = now(), trash_batch = %s"
+        " WHERE owner_id = %s AND folder_id = ANY(%s) AND deleted_at IS NULL"
+        " AND trashed_at IS NULL",
+        [batch, owner_id, folder_ids],
+    )

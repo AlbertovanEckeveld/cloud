@@ -8,7 +8,14 @@ never silently overwritten (ADR-0002).
 
 import re
 import uuid
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
@@ -21,7 +28,6 @@ from cloud.modules.notes import links, markdown, repo, tags
 from cloud.modules.notes.errors import (
     FavouritesChangedError,
     FolderConflictError,
-    FolderNotEmptyError,
     FolderNotFoundError,
     InvalidMoveError,
     InvalidNoteError,
@@ -55,6 +61,9 @@ MAX_PAGE_SIZE = 100
 MAX_NOTES = 10_000
 MAX_FOLDERS = 1_000
 MAX_FOLDER_DEPTH = 10
+# Restoring: a name taken in the meantime gets this, then " (teruggezet 2)"...
+RESTORED = " (teruggezet)"
+MAX_RESTORE_TRIES = 100
 UNTITLED = "Naamloos"
 MAX_BACKLINKS = 500
 # Notes whose links one change rewrites, and the stored links it reads: a
@@ -249,14 +258,14 @@ async def move_note(
 
 async def delete_note(
     conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID, *, base_revision: int
-) -> None:
-    async with conn.transaction():  # see _unique_name
-        if not await repo.delete_note(conn, owner_id, note_id, base_revision):
+) -> uuid.UUID:
+    """Into the trash, with its content; the batch is what restore takes."""
+    batch = uuid.uuid7()
+    async with conn.transaction():
+        if not await repo.trash_note(conn, owner_id, note_id, base_revision, batch):
             raise await _why_note_unchanged(conn, owner_id, note_id)
-        await repo.replace_links(conn, owner_id, note_id, [])
-        await repo.replace_tags(conn, owner_id, note_id, [])
-        await repo.remove_favourite(conn, owner_id, note_id)
         await _audit(conn, "notes.deleted", owner_id, "note", note_id)
+    return batch
 
 
 async def set_favourite(
@@ -336,7 +345,7 @@ async def create_folder(
     async with conn.transaction():  # see _unique_name
         name = _check_name(name, MAX_FOLDER_NAME_LENGTH)
         folders = await repo.all_folders(conn, owner_id)
-        if len(folders) >= MAX_FOLDERS:
+        if await repo.count_folders(conn, owner_id) >= MAX_FOLDERS:
             raise LimitReachedError
         if parent_id is not None:
             await _live_folder(conn, owner_id, parent_id, repo.Lock.SHARE)
@@ -414,17 +423,103 @@ async def move_folder(
 
 async def delete_folder(
     conn: Conn, owner_id: uuid.UUID, folder_id: uuid.UUID, *, base_revision: int
-) -> None:
-    """Only an empty folder: nothing is lost before there is a trash."""
-    async with conn.transaction():  # see _unique_name
-        # Locked first: no note can be put in it between the check and the delete.
-        folder = await _live_folder(conn, owner_id, folder_id, repo.Lock.UPDATE)
+) -> uuid.UUID:
+    """Into the trash with everything in it, as one batch."""
+    batch = uuid.uuid7()
+    async with conn.transaction():
+        # All locked: nothing is put in or moved out between here and the end.
+        folders = await repo.all_folders(conn, owner_id, repo.Lock.UPDATE)
+        folder = next((f for f in folders if f.id == folder_id), None)
+        if folder is None:
+            raise FolderNotFoundError
         if folder.revision != base_revision:
             raise FolderConflictError(folder)
-        if not await repo.folder_is_empty(conn, owner_id, folder_id):
-            raise FolderNotEmptyError
-        await repo.delete_folder(conn, owner_id, folder_id, base_revision)
+        inside = _under(_children(folders), folder_id)
+        await repo.trash_folders(conn, owner_id, inside, batch)
         await _audit(conn, "notes.folder_deleted", owner_id, "note_folder", folder_id)
+    return batch
+
+
+async def restore(conn: Conn, owner_id: uuid.UUID, batch: uuid.UUID) -> Note | Folder:
+    """Out of the trash: what went in together comes back together. To where
+    it was if that is still there (and not too deep by now), else the top; a
+    name taken in the meantime gets a suffix. The answer: what came back."""
+    async with conn.transaction():
+        folders = await repo.trashed_folders(conn, owner_id, batch)
+        notes = await repo.trashed_notes(conn, owner_id, batch)
+        in_batch = {f.id for f in folders}
+        restored: list[Note | Folder] = []
+        # Only what was on top of the batch moves or is renamed.
+        for folder in folders:
+            if folder.parent_id not in in_batch:
+                restored.append(await _restore_folder(conn, owner_id, folder, folders))
+        for note in notes:
+            if note.folder_id not in in_batch:
+                restored.append(await _restore_note(conn, owner_id, note))
+        if not restored:
+            raise NoteNotFoundError
+        await repo.restore_batch(conn, owner_id, batch)
+        first = restored[0]
+        kind = "note" if isinstance(first, Note) else "note_folder"
+        await _audit(conn, "notes.restored", owner_id, kind, first.id)
+    return first
+
+
+async def _restore_note(conn: Conn, owner_id: uuid.UUID, note: Note) -> Note:
+    folder_id = note.folder_id
+    if folder_id is not None and not await _is_live(conn, owner_id, folder_id):
+        folder_id = None
+    for title in _restored_names(note.title, MAX_TITLE_LENGTH):
+        try:
+            async with conn.transaction():
+                back = await repo.restore_note(
+                    conn, owner_id, note.id, folder_id, title
+                )
+        except UniqueViolation:
+            continue
+        if back is None:
+            raise NoteNotFoundError
+        return back
+    raise NameTakenError
+
+
+async def _restore_folder(
+    conn: Conn, owner_id: uuid.UUID, folder: Folder, batch: list[Folder]
+) -> Folder:
+    parent_id = folder.parent_id
+    if parent_id is not None:
+        live = await repo.all_folders(conn, owner_id, repo.Lock.SHARE)
+        parents = _parents(live)
+        height = _height(_children(batch), folder.id)
+        if parent_id not in parents or (
+            _depth(parents, parent_id) + height > MAX_FOLDER_DEPTH
+        ):
+            parent_id = None
+    for name in _restored_names(folder.name, MAX_FOLDER_NAME_LENGTH):
+        try:
+            async with conn.transaction():
+                back = await repo.restore_folder(
+                    conn, owner_id, folder.id, parent_id, name
+                )
+        except UniqueViolation:
+            continue
+        if back is None:
+            raise FolderNotFoundError
+        return back
+    raise NameTakenError
+
+
+async def _is_live(conn: Conn, owner_id: uuid.UUID, folder_id: uuid.UUID) -> bool:
+    folder = await repo.get_folder(conn, owner_id, folder_id, repo.Lock.SHARE)
+    return folder is not None
+
+
+def _restored_names(name: str, max_length: int) -> Iterator[str]:
+    """The name; then, while that is taken, with a suffix that fits."""
+    yield name
+    for number in range(1, MAX_RESTORE_TRIES):
+        suffix = RESTORED if number == 1 else f"{RESTORED[:-1]} {number})"
+        yield name[: max_length - len(suffix)].rstrip() + suffix
 
 
 async def tree(conn: Conn, owner_id: uuid.UUID) -> Tree:
@@ -607,6 +702,16 @@ def _ancestors(
 
 def _depth(parents: Mapping[uuid.UUID, uuid.UUID | None], folder_id: uuid.UUID) -> int:
     return len(_ancestors(parents, folder_id))
+
+
+def _under(
+    children: Mapping[uuid.UUID | None, list[Folder]], folder_id: uuid.UUID
+) -> list[uuid.UUID]:
+    """The folder itself and every folder in it, however deep."""
+    found = [folder_id]
+    for child in children.get(folder_id, []):
+        found += _under(children, child.id)
+    return found
 
 
 def _height(

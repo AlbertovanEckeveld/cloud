@@ -24,7 +24,7 @@ wordt nooit stil overschreven.
     tonen, dus een betere renderer vraagt geen omzetting.
 - **Mappen** (N1a, migratie 022): een boom van `note_folders`, maximaal 10
   diep en 1.000 per gebruiker. Een map kan niet in zichzelf of in een map
-  daaronder. Alleen een lege map kan weg, tot er een prullenbak is.
+  daaronder. Een map gaat met alles erin naar de prullenbak (N4e).
   - Een foreign key op `(owner_id, parent_id)` en `(owner_id, folder_id)`:
     de database laat een map of notitie nooit naar de map van een ander
     wijzen.
@@ -64,9 +64,10 @@ wordt nooit stil overschreven.
   de huidige versie terug, zodat de gebruiker kan kiezen. Dat geldt ook
   voor verwijderen: anders zou een verwijdering een wijziging wegvagen die
   de gebruiker nooit heeft gezien.
-- **Verwijderen laat een tombstone achter.** De rij blijft bestaan zodat een
+- **Verwijderen zet in de prullenbak** (N4e). Pas als die geleegd wordt
+  (N4e-2) blijft er een tombstone over: de rij blijft bestaan zodat een
   offline client de verwijdering ook hoort, maar titel en tekst worden
-  meteen gewist.
+  gewist.
 - **De lijst staat op revisie**, zodat het laatst gewijzigde bovenaan staat.
   Een revisie stijgt bij elke wijziging, ook binnen één transactie, en
   `updated_at` doet dat niet.
@@ -87,8 +88,8 @@ wordt nooit stil overschreven.
   - een naam wijzigen ter plekke: dubbelklik op een map, of F2;
   - verplaatsen door te slepen, of via "Verplaatsen naar…" (voor
     toetsenbord en touch);
-  - Delete verwijdert; een notitie pas na een bevestiging, omdat er nog
-    geen prullenbak is.
+  - Delete zet in de prullenbak, zonder eerst te vragen: de melding
+    erna heeft "Ongedaan maken" (N4e).
   - De routes antwoorden in JSON, met dezelfde CSRF-controle. De boom
     stuurt de revisie mee die hij toont: is er intussen iets gewijzigd,
     dan gebeurt er niets (409).
@@ -197,8 +198,8 @@ wordt nooit stil overschreven.
   - Aan- en uitzetten gaat via het contextmenu (`POST
     /notes/<id>/favourite`, `on=1` of `on=0`). Er is geen revisie nodig:
     `on` en `off` noemen de eindtoestand, dus er gaat niets verloren.
-  - Een verwijderde notitie is geen favoriet meer. Er kunnen hooguit 200
-    favorieten zijn.
+  - Een notitie in de prullenbak is geen favoriet, tot hij terugkomt. Er
+    kunnen hooguit 200 favorieten zijn.
   - De volgorde wijzig je door te slepen, of met "Omhoog" en "Omlaag" in
     het menu (voor een touchscreen en het toetsenbord). `POST
     /notes/favourites/order` krijgt alle favorieten in de nieuwe volgorde
@@ -208,6 +209,30 @@ wordt nooit stil overschreven.
     volgorde wijzigen: de laatste wint, en er gaat niets verloren.
   - Alleen een favoriet die verschoven is krijgt een nieuwe positie, en
     dus een nieuwe revisie voor de sync.
+- **De prullenbak** (N4e-1, migratie 026): verwijderen zet een notitie of
+  map in de prullenbak, met inhoud en al. `trashed_at` en `trash_batch`
+  op `notes` en `note_folders`.
+  - Een map gaat erin met alles erin, als één batch, en komt er ook zo
+    uit. Wat al eerder in de prullenbak lag houdt zijn eigen batch.
+  - Wat in de prullenbak ligt is verder nergens: niet in de boom, het
+    zoeken, de lijst, links, backlinks, tags, favorieten of de
+    autocomplete. Er kan niets in een map in de prullenbak. Links, tags en
+    de favoriet blijven bewaard, voor als hij terugkomt.
+  - Een titel of mapnaam in de prullenbak is weer vrij: de unieke indexen
+    gelden alleen buiten de prullenbak. Is de naam bij terugzetten bezet,
+    dan komt er " (teruggezet)" achter (en daarna " (teruggezet 2)"…),
+    binnen de maximale lengte.
+  - Terugzetten gaat naar de oude plek. Bestaat die map niet meer (of ligt
+    hij zelf in de prullenbak), of zou het intussen te diep worden, dan
+    naar boven.
+  - Wat in de prullenbak ligt telt mee voor de limieten (10.000 notities,
+    1.000 mappen), tot die geleegd is. Zo groeit de prullenbak niet zonder
+    eind, en lukt terugzetten altijd.
+  - Een delete antwoordt met de batch; `POST /notes/trash/<batch>/restore`
+    zet die terug. De boom laat na een delete "Ongedaan maken" zien, ook
+    na een delete vanuit het ⋯-menu van de notitie zelf.
+  - Audit: `notes.deleted`, `notes.folder_deleted` en `notes.restored`,
+    met alleen het id.
 - **Links in de editor** (N3b, `static/notes/editor-links.js`):
   - na `[[` een lijst van je notities. De titel alleen als de server de
     notitie daarmee vindt, anders het pad; de lijst komt uit de boom op de

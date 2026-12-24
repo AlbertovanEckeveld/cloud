@@ -53,6 +53,7 @@ NO_LINK = "Dit is geen link naar een notitie."
 TOO_MANY_FAVOURITES = (
     f"Je hebt het maximum van {service.MAX_FAVOURITES} favorieten bereikt."
 )
+NOT_RESTORED = "Terugzetten lukte niet: die naam is al te vaak gebruikt."
 FAVOURITES_CHANGED = (
     "Je favorieten zijn intussen gewijzigd, bijvoorbeeld in een ander tabblad."
 )
@@ -279,7 +280,9 @@ async def delete(request: Request) -> Response:
     revision = screen.revision(form)
     try:
         async with screen.pool(request).connection() as conn:
-            await service.delete_note(conn, user.id, note_id, base_revision=revision)
+            batch = await service.delete_note(
+                conn, user.id, note_id, base_revision=revision
+            )
     except NoteNotFoundError:
         raise HTTPException(status_code=404) from None
     except NoteConflictError as conflict:
@@ -287,8 +290,29 @@ async def delete(request: Request) -> Response:
             return screen.json({"error": CHANGED}, 409)
         return _conflict(request, conflict, title=None, body=None)
     if screen.wants_json(request):
-        return screen.json({})
+        return screen.json({"trash": str(batch)})  # for "Ongedaan maken"
     return RedirectResponse("/notes", status_code=303)
+
+
+async def restore(request: Request) -> Response:
+    """Out of the trash: a batch, as a delete named it."""
+    user = current_user(request)
+    if user is None:
+        return screen.to_login()
+    batch: uuid.UUID = request.path_params["batch"]
+    await web.checked_form(request, max_fields=1)
+    try:
+        async with screen.pool(request).connection() as conn:
+            back = await service.restore(conn, user.id, batch)
+    except NoteNotFoundError, FolderNotFoundError:
+        raise HTTPException(status_code=404) from None
+    except NameTakenError:
+        return screen.json({"error": NOT_RESTORED}, 400)
+    kind = "" if isinstance(back, Note) else "folders/"
+    url = f"/notes/{kind}{back.id}"
+    if screen.wants_json(request):
+        return screen.json({"url": url})
+    return RedirectResponse(url, status_code=303)
 
 
 async def rename(request: Request) -> Response:
@@ -630,6 +654,7 @@ routes: list[BaseRoute] = [
     Route("/notes/{note_id:uuid}/link", follow_link, methods=["GET"]),
     Route("/notes/{note_id:uuid}/favourite", favourite, methods=["POST"]),
     Route("/notes/favourites/order", order_favourites, methods=["POST"]),
+    Route("/notes/trash/{batch:uuid}/restore", restore, methods=["POST"]),
     # The editor and the CodeMirror it uses; StaticFiles refuses paths
     # outside the folder.
     Mount("/static/notes", app=StaticFiles(directory=STATIC_DIR)),

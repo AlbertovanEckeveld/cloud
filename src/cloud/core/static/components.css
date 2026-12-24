@@ -558,6 +558,17 @@ fieldset label input {
   color: var(--danger);
 }
 
+/* "Ongedaan maken" after a delete: a button that reads as a link. */
+.status-action {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--primary);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 /* --- Tags below the tree, with how many notes have each (N4c) ------------------ */
 
 .side-heading {
