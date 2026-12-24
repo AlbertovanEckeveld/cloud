@@ -1,6 +1,7 @@
 import base64
 import secrets
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -35,7 +36,22 @@ def test_defaults_are_production_without_debug() -> None:
         mfa_key=Secret(MFA_KEY),
         public_origin=ORIGIN,
         signing_keys_dir=Path(KEYS_DIR),
+        timezone=ZoneInfo("Europe/Amsterdam"),
     )
+
+
+def test_reads_the_time_zone() -> None:
+    config = load_config(REQUIRED | {"CLOUD_TIMEZONE": "America/New_York"})
+
+    assert config.timezone == ZoneInfo("America/New_York")
+
+
+@pytest.mark.parametrize(
+    "value", ["", "Mars/Olympus", "../../etc/passwd", "/etc/localtime", "Europe/"]
+)
+def test_rejects_an_unknown_time_zone(value: str) -> None:
+    with pytest.raises(ConfigError, match="CLOUD_TIMEZONE"):
+        load_config(REQUIRED | {"CLOUD_TIMEZONE": value})
 
 
 def test_reads_development_with_debug() -> None:
@@ -112,7 +128,14 @@ def test_rejects_an_mfa_key_that_is_not_32_bytes(value: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["CLOUD_ENV", "DATABASE_URL", "CLOUD_MFA_KEY", "CLOUD_PUBLIC_ORIGIN"]
+    "name",
+    [
+        "CLOUD_ENV",
+        "DATABASE_URL",
+        "CLOUD_MFA_KEY",
+        "CLOUD_PUBLIC_ORIGIN",
+        "CLOUD_TIMEZONE",
+    ],
 )
 def test_error_message_does_not_echo_the_value(name: str) -> None:
     # A misplaced secret could end up in a variable; errors must not leak it.

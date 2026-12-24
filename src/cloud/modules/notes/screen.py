@@ -6,7 +6,9 @@ Helpers here parse form fields and render a page with that tree.
 
 import uuid
 from collections.abc import Mapping
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from starlette.datastructures import FormData
 from starlette.exceptions import HTTPException
@@ -41,6 +43,12 @@ def pool(request: Request) -> Pool:
 def storage(request: Request) -> Storage:
     store: Storage = request.state.storage
     return store
+
+
+def now(request: Request) -> datetime:
+    """Now, in the installation's time zone: never the client's clock."""
+    zone: ZoneInfo = request.state.timezone
+    return datetime.now(zone)
 
 
 def size_text(size: int) -> str:
@@ -133,6 +141,7 @@ def render(
 ) -> Response:
     """A page of the notes screen, with the tree opened up to `open_folder`."""
     all_chains = chains(tree)
+    template_node = service.templates_folder(tree)
     chain = () if open_folder is None else all_chains.get(open_folder, ())
     opened = {node.folder.id for node in chain}
     screen = {
@@ -145,5 +154,7 @@ def render(
         "query": query,
         "tag": tag,  # the tag whose notes the page lists
         "max_query": service.MAX_QUERY_LENGTH,
+        # Its notes are marked in the tree: the menus offer them (N6b).
+        "templates_folder": None if template_node is None else template_node.folder.id,
     }
     return web.page(templates, request, template, {**screen, **context}, status)

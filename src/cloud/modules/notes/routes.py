@@ -152,14 +152,23 @@ async def new_untitled(request: Request) -> Response:
     user = current_user(request)
     if user is None:
         return screen.to_login()
-    form = await web.checked_form(request, max_fields=3)
+    form = await web.checked_form(request, max_fields=4)
     folder_id = screen.folder_id(screen.text(form, "folder_id"))
     title = screen.text(form, "title")
+    template = _template_id(screen.text(form, "template"))
     try:
         if len(title) > service.MAX_TITLE_LENGTH:
             raise InvalidNoteError("title too long")
         async with screen.pool(request).connection() as conn:
-            if title:
+            if template is not None:
+                note = await service.create_from_template(
+                    conn,
+                    user.id,
+                    template,
+                    folder_id=folder_id,
+                    now=screen.now(request),
+                )
+            elif title:
                 note = await service.create_note(
                     conn, user.id, title=title, body="", folder_id=folder_id
                 )
@@ -176,6 +185,8 @@ async def new_untitled(request: Request) -> Response:
         if screen.wants_json(request):
             return screen.json({"error": _message(refused)}, 400)
         raise HTTPException(status_code=400) from None
+    except NoteNotFoundError:
+        raise HTTPException(status_code=404) from None
     if screen.wants_json(request):
         return screen.json({"url": f"/notes/{note.id}"}, 201)
     return RedirectResponse(f"/notes/{note.id}", status_code=303)
@@ -628,6 +639,16 @@ async def _tree_change(
             "relinked": [str(id_) for id_ in changed.relinked],
         }
     )
+
+
+def _template_id(value: str) -> uuid.UUID | None:
+    """The template a new note starts from (N6b); "" for none."""
+    if not value:
+        return None
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        raise HTTPException(status_code=400) from None
 
 
 async def _get(conn: service.Conn, user: CurrentUser, note_id: uuid.UUID) -> Note:

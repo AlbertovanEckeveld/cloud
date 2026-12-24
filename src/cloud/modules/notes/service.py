@@ -19,7 +19,7 @@ from collections.abc import (
 )
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from psycopg import AsyncConnection
 from psycopg.errors import UniqueViolation
@@ -35,7 +35,7 @@ from cloud.core.storage import (
     StorageError,
 )
 from cloud.modules.notes import attachments as files
-from cloud.modules.notes import links, markdown, repo, tags
+from cloud.modules.notes import links, markdown, note_templates, repo, tags
 from cloud.modules.notes.errors import (
     AttachmentTooLargeError,
     FavouritesChangedError,
@@ -142,9 +142,14 @@ async def create_note(
 
 
 async def create_untitled_note(
-    conn: Conn, owner_id: uuid.UUID, *, folder_id: uuid.UUID | None = None
+    conn: Conn,
+    owner_id: uuid.UUID,
+    *,
+    folder_id: uuid.UUID | None = None,
+    body: Callable[[str], str] = lambda _title: "",
 ) -> Note:
-    """An empty note named "Naamloos", or "Naamloos 2" and so on if taken.
+    """A note named "Naamloos", or "Naamloos 2" and so on if taken; empty,
+    or with the text `body` gives for that title.
 
     A new note opens at once, without a form for its name first.
     """
@@ -158,9 +163,46 @@ async def create_untitled_note(
         if title.lower() not in taken:
             # Someone (another tab) may take it meanwhile: then the error.
             return await create_note(
-                conn, owner_id, title=title, body="", folder_id=folder_id
+                conn, owner_id, title=title, body=body(title), folder_id=folder_id
             )
     raise LimitReachedError
+
+
+async def templates(conn: Conn, owner_id: uuid.UUID) -> list[NoteSummary]:
+    """One's templates, by title (N6b)."""
+    found = templates_folder(await tree(conn, owner_id))
+    return [] if found is None else list(found.notes)
+
+
+def templates_folder(of: Tree) -> FolderNode | None:
+    """The top folder "Sjablonen", whatever the case; its own notes (not
+    those in folders inside it) are the templates."""
+    name = note_templates.FOLDER.lower()
+    return next((n for n in of.folders if n.folder.name.lower() == name), None)
+
+
+async def create_from_template(
+    conn: Conn,
+    owner_id: uuid.UUID,
+    template_id: uuid.UUID,
+    *,
+    folder_id: uuid.UUID | None,
+    now: datetime,
+) -> Note:
+    """A new note, "Naamloos", with the template's text filled in. `now`:
+    in the installation's time zone (the route knows it)."""
+    template = next(
+        (t for t in await templates(conn, owner_id) if t.id == template_id), None
+    )
+    if template is None:
+        raise NoteNotFoundError  # not one's own, or not a template
+    text = (await get_note(conn, owner_id, template.id)).body
+    return await create_untitled_note(
+        conn,
+        owner_id,
+        folder_id=folder_id,
+        body=lambda title: note_templates.fill(text, title=title, now=now),
+    )
 
 
 async def get_note(conn: Conn, owner_id: uuid.UUID, note_id: uuid.UUID) -> Note:

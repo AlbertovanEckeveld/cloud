@@ -3,10 +3,11 @@
     ones above the current page are open.
 
     The data attributes are for static/notes/tree.js: the context menu,
-    renaming in place and dragging. -#}
+    renaming in place and dragging. data-template: a template (N6b), which
+    the menus offer to start a new note from. -#}
 {%- from "_icon.html" import icon -%}
 
-{%- macro branch(folders, notes, opened, current) -%}
+{%- macro branch(folders, notes, opened, current, templates=None) -%}
 <ul>
   {%- for node in folders %}
   <li>
@@ -15,13 +16,14 @@
                data-revision="{{ node.folder.revision }}" data-name="{{ node.folder.name }}"
                {%- if node.folder.id == current %} aria-current="page"{% endif %}>
         {{- icon("folder") }}<span class="tree-name">{{ node.folder.name }}</span></summary>
-      {%- if node.folders or node.notes %}{{ branch(node.folders, node.notes, opened, current) }}{% endif %}
+      {%- if node.folders or node.notes %}{{ branch(node.folders, node.notes, opened, current, templates) }}{% endif %}
     </details>
   </li>
   {%- endfor %}
   {%- for note in notes %}
   <li><a class="tree-item" href="/notes/{{ note.id }}"{% if note.id == current %} aria-current="page"{% endif %}
-         data-kind="note" data-id="{{ note.id }}" data-revision="{{ note.revision }}" data-name="{{ note.title }}">
+         data-kind="note" data-id="{{ note.id }}" data-revision="{{ note.revision }}" data-name="{{ note.title }}"
+         {%- if templates and note.folder_id == templates %} data-template="true"{% endif %}>
     {{- icon("file-text") }}<span class="tree-name">{{ note.title }}</span></a></li>
   {%- endfor %}
 </ul>

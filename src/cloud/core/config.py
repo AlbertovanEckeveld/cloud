@@ -7,13 +7,18 @@ Invalid configuration stops the app instead of falling back to a default.
 import base64
 import binascii
 import ipaddress
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 KEY_BYTES = 32
+DEFAULT_TIMEZONE = "Europe/Amsterdam"
+# "Area/Location" or "Area/Location/Sub", or a single name such as "UTC".
+_TIMEZONE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z][A-Za-z0-9_+-]*){0,2}")
 
 
 class ConfigError(Exception):
@@ -58,6 +63,9 @@ class Config:
     # The PEM files that sign ID tokens (one per kid); see
     # cloud.modules.identity.oidc.signing_keys for the checks on its contents.
     signing_keys_dir: Path
+    # What "today" and "now" are for everyone (a daily note, {{datum}} in a
+    # template): one zone for the installation, never a client's clock.
+    timezone: ZoneInfo
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +91,7 @@ def load_config(environ: Mapping[str, str]) -> Config:
     mfa_key = _parse_key("CLOUD_MFA_KEY", environ.get("CLOUD_MFA_KEY", ""))
     public_origin = _parse_origin(environ.get("CLOUD_PUBLIC_ORIGIN", ""))
     signing_keys_dir = load_signing_keys_dir(environ)
+    timezone = _parse_timezone(environ.get("CLOUD_TIMEZONE", DEFAULT_TIMEZONE))
     return Config(
         environment=environment,
         debug=debug,
@@ -90,6 +99,7 @@ def load_config(environ: Mapping[str, str]) -> Config:
         mfa_key=mfa_key,
         public_origin=public_origin,
         signing_keys_dir=signing_keys_dir,
+        timezone=timezone,
     )
 
 
@@ -166,6 +176,18 @@ def _parse_key(name: str, value: str) -> Secret:
             " print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())')"
         )
     return Secret(value)
+
+
+def _parse_timezone(value: str) -> ZoneInfo:
+    # Only an IANA name ("Europe/Amsterdam"): zoneinfo reads a file by it, so
+    # no path of any kind gets that far.
+    message = "CLOUD_TIMEZONE must be a time zone name such as Europe/Amsterdam"
+    if not _TIMEZONE_NAME.fullmatch(value):
+        raise ConfigError(message)
+    try:
+        return ZoneInfo(value)
+    except ZoneInfoNotFoundError, ValueError:
+        raise ConfigError(message) from None
 
 
 def _parse_origin(value: str) -> str:

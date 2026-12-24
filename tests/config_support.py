@@ -6,6 +6,7 @@ import tempfile
 from datetime import UTC, datetime
 from functools import cache
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from cloud.core.config import Config, Environment, Secret
 from cloud.modules.identity.oidc import signing_keys
@@ -37,4 +38,5 @@ def make_config(
         mfa_key=random_mfa_key(),
         public_origin="http://localhost:8000",
         signing_keys_dir=signing_keys_dir or signing_keys_for_tests(),
+        timezone=ZoneInfo("Europe/Amsterdam"),
     )
