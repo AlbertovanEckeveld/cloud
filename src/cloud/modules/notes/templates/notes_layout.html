@@ -29,6 +29,12 @@
           <button class="icon-button" type="submit" title="Nieuwe notitie"
                   aria-label="Nieuwe notitie">{{ icon("file-plus") }}</button>
         </form>
+        {#- Today's note (N6c): a POST too, as the first click makes it. -#}
+        <form method="post" action="/notes/today">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="icon-button" type="submit" title="Notitie van vandaag"
+                  aria-label="Notitie van vandaag">{{ icon("calendar") }}</button>
+        </form>
         <button class="icon-button" type="button" data-action="new-folder"
                 data-parent="{{ here or '' }}" title="Nieuwe map" aria-label="Nieuwe map"
                 hidden>{{ icon("folder-plus") }}</button>

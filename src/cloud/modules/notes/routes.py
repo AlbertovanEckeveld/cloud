@@ -641,6 +641,25 @@ async def _tree_change(
     )
 
 
+async def today(request: Request) -> Response:
+    """Today's note (N6c), made the first time: a POST, as it may make one."""
+    user = current_user(request)
+    if user is None:
+        return screen.to_login()
+    await web.checked_form(request, max_fields=1)
+    try:
+        async with screen.pool(request).connection() as conn:
+            note = await service.daily_note(conn, user.id, now=screen.now(request))
+    except (InvalidNoteError, NameTakenError, LimitReachedError) as refused:
+        if screen.wants_json(request):
+            return screen.json({"error": _message(refused)}, 400)
+        raise HTTPException(status_code=400) from None
+    url = f"/notes/{note.id}"
+    if screen.wants_json(request):
+        return screen.json({"url": url})
+    return RedirectResponse(url, status_code=303)
+
+
 def _template_id(value: str) -> uuid.UUID | None:
     """The template a new note starts from (N6b); "" for none."""
     if not value:
@@ -849,6 +868,7 @@ routes: list[BaseRoute] = [
     Route("/notes", list_page, methods=["GET"]),
     Route("/notes", create, methods=["POST"]),
     Route("/notes/new", new_untitled, methods=["POST"]),
+    Route("/notes/today", today, methods=["POST"]),
     Route("/notes/{note_id:uuid}", note_page, methods=["GET"]),
     Route("/notes/{note_id:uuid}", update, methods=["POST"]),
     Route("/notes/{note_id:uuid}/delete", delete, methods=["POST"]),
