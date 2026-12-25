@@ -66,6 +66,7 @@
       <p>{{ folder_select("folder_id", "folder_id", "Map", choices, folder_id, form="note-form") }}</p>
       {#- A link: the editor saves first (editor.js), then the page opens. -#}
       <p><a class="button button-secondary" href="/notes/{{ note.id }}/versions">{{ icon("history") }}<span>Versies</span></a></p>
+      <p><a class="button button-secondary" href="/notes/graph?note={{ note.id }}">{{ icon("network") }}<span>Graaf rond deze notitie</span></a></p>
       {#- Its own form: the file never goes along with a save of the text. -#}
       <form class="attachment-form" method="post" action="/notes/{{ note.id }}/attachments"
             enctype="multipart/form-data">

@@ -54,6 +54,7 @@ from cloud.modules.notes.models import (
     Changed,
     Folder,
     FolderNode,
+    Graph,
     Note,
     NoteSummary,
     NoteVersion,
@@ -85,6 +86,9 @@ TRASH_DAYS = 30
 MAX_ATTACHMENT_SIZE = 20 * 1024 * 1024
 MAX_ATTACHMENTS = 100
 MAX_ATTACHMENT_BYTES = 1024 * 1024 * 1024
+# The graph (N6d): what a browser still draws smoothly; and the links read.
+MAX_GRAPH_NOTES = 1_000
+MAX_GRAPH_LINKS = 20_000
 # The daily note (N6c): its folder at the top, and the template it starts
 # from if there is one.
 DAILY_FOLDER = "Dagboek"
@@ -670,6 +674,56 @@ async def _text_changed(
     """What the text says, stored apart: its links and its tags."""
     await repo.replace_links(conn, owner_id, note_id, markdown.link_targets(body))
     await repo.replace_tags(conn, owner_id, note_id, markdown.tags_of(body))
+
+
+async def graph(
+    conn: Conn, owner_id: uuid.UUID, *, around: uuid.UUID | None = None
+) -> Graph:
+    """One's live notes and the [[links]] between them, as the reading view
+    resolves them; around a note: it and its neighbours only. A link to a
+    missing note or to itself is no line. More than MAX_GRAPH_NOTES: those
+    with the most links."""
+    of = await tree(conn, owner_id)
+    resolver = Resolver(of)
+    notes = {note.id: note for note in _all_notes(of.folders, of.notes)}
+    found: set[tuple[uuid.UUID, uuid.UUID]] = set()
+    for source, target in await repo.all_links(conn, owner_id, limit=MAX_GRAPH_LINKS):
+        if source not in notes:
+            continue
+        named = resolver.resolve(target, notes[source].folder_id).note_id
+        if named is not None and named != source and named in notes:
+            found.add((source, named))
+    if around is not None:
+        if around not in notes:
+            raise NoteNotFoundError
+        near = {around} | {b for a, b in found if a == around}
+        near |= {a for a, b in found if b == around}
+        notes = {key: note for key, note in notes.items() if key in near}
+    degree = dict.fromkeys(notes, 0)
+    for a, b in found:
+        if a in degree and b in degree:
+            degree[a] += 1
+            degree[b] += 1
+    # The note it is around comes first, whatever its links.
+    ranked = sorted(
+        notes.values(),
+        key=lambda n: (n.id != around, -degree[n.id], n.title.lower(), n.id),
+    )
+    kept = ranked[:MAX_GRAPH_NOTES]
+    ids = {note.id for note in kept}
+    return Graph(
+        notes=tuple(sorted(kept, key=lambda n: (n.title.lower(), n.id))),
+        links=tuple(sorted((a, b) for a, b in found if a in ids and b in ids)),
+        more=len(kept) < len(notes),
+    )
+
+
+def _all_notes(
+    folders: Iterable[FolderNode], notes: Iterable[NoteSummary]
+) -> Iterator[NoteSummary]:
+    yield from notes
+    for node in folders:
+        yield from _all_notes(node.folders, node.notes)
 
 
 async def backlinks(

@@ -124,3 +124,12 @@ class NoteVersion:
     note_id: uuid.UUID
     body: str
     saved_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class Graph:
+    """One's notes and the [[links]] between them (N6d)."""
+
+    notes: tuple[NoteSummary, ...]
+    links: tuple[tuple[uuid.UUID, uuid.UUID], ...]  # from, to: both in notes
+    more: bool  # notes were left out (MAX_GRAPH_NOTES)

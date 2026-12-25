@@ -1,0 +1,37 @@
+{#- The graph (N6d): drawn by static/notes/graph.js from the JSON below;
+    the same notes and links as a list, for a screen reader and without a
+    script. Titles are text: Jinja escapes them, tojson too. -#}
+{% extends "notes_layout.html" %}
+{% from "_components.html" import empty %}
+{% from "_icon.html" import icon %}
+{% block title %}{% if centre %}Graaf rond {{ centre.title }}{% else %}Graaf{% endif %}{% endblock %}
+{% block notes_head %}<script type="module" src="/static/notes/graph.js"></script>{% endblock %}
+{% block pane %}
+  <header class="page-header page-header-actions">
+    <h1>{% if centre %}Graaf rond {{ centre.title }}{% else %}Graaf{% endif %}</h1>
+    {% if centre %}
+      <p class="actions">
+        <a class="button button-secondary" href="/notes/graph">{{ icon("network") }}<span>Hele graaf</span></a>
+        <a class="button button-secondary" href="/notes/{{ centre.id }}">{{ icon("arrow-left") }}<span>Terug naar de notitie</span></a>
+      </p>
+    {% endif %}
+  </header>
+  {% if not graph.notes %}
+    {% call empty() %}Nog geen notities.{% endcall %}
+  {% else %}
+    {% if graph.more %}<p class="item-meta">Alleen de {{ max_notes }} notities met de meeste links staan erin.</p>{% endif %}
+    <canvas class="graph" id="graph" role="img" hidden
+            aria-label="Je notities als punten, links als lijnen. Dezelfde notities en links staan in de lijst hieronder."></canvas>
+    <p class="item-meta" id="graph-help" hidden>Sleep om te verschuiven of een notitie te verplaatsen, scroll om te zoomen, klik op een notitie om haar te openen.</p>
+    <script type="application/json" id="graph-data">{{ data|tojson }}</script>
+    <details class="graph-list">
+      <summary>Als lijst ({{ graph.notes|length }} {{ "notitie" if graph.notes|length == 1 else "notities" }}, {{ graph.links|length }} {{ "link" if graph.links|length == 1 else "links" }})</summary>
+      <ul>
+        {% for note in graph.notes %}
+          <li><a href="/notes/{{ note.id }}">{{ note.title }}</a>
+            {%- if outgoing.get(note.id) %} <span class="item-meta">→ {{ outgoing[note.id]|map(attribute="title")|join(", ") }}</span>{% endif %}</li>
+        {% endfor %}
+      </ul>
+    </details>
+  {% endif %}
+{% endblock %}

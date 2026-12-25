@@ -37,6 +37,7 @@ from cloud.modules.identity.mfa import service as mfa_service
 from cloud.modules.identity.oidc import routes as oidc_routes
 from cloud.modules.identity.oidc import signing_keys
 from cloud.modules.notes import folder_routes as notes_folder_routes
+from cloud.modules.notes import graph_routes as notes_graph_routes
 from cloud.modules.notes import routes as notes_routes
 from cloud.modules.notes import service as notes_service
 from cloud.modules.notes import version_routes as notes_version_routes
@@ -145,6 +146,7 @@ def create_app(config: Config, storage: Storage) -> Starlette:
         *notes_routes.routes,
         *notes_folder_routes.routes,
         *notes_version_routes.routes,
+        *notes_graph_routes.routes,
     ]
     return Starlette(
         debug=config.debug,

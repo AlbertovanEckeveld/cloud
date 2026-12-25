@@ -886,3 +886,20 @@ async def get_version(
     if row is None:
         return None
     return NoteVersion(id=row[0], note_id=row[1], body=row[2], saved_at=row[3])
+
+
+# --- the graph (N6d) --------------------------------------------------------------
+
+
+async def all_links(
+    conn: Conn, owner_id: uuid.UUID, *, limit: int
+) -> list[tuple[uuid.UUID, str]]:
+    """Every link of one's live notes, as written: from which note, to what."""
+    cursor = await conn.execute(
+        "SELECT l.source_id, l.target FROM note_links AS l JOIN notes AS n"
+        " ON n.owner_id = l.owner_id AND n.id = l.source_id"
+        " WHERE l.owner_id = %s AND n.deleted_at IS NULL AND n.trashed_at IS NULL"
+        " ORDER BY l.source_id, l.target LIMIT %s",
+        [owner_id, limit],
+    )
+    return [(r[0], r[1]) for r in await cursor.fetchall()]

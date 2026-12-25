@@ -558,7 +558,8 @@ fieldset label input {
   color: var(--danger);
 }
 
-/* Below the tree: to the trash (N4e). */
+/* Below the tree: to the graph (N6d) and the trash (N4e). */
+.side-link,
 .trash-link {
   display: flex;
   align-items: center;
@@ -571,15 +572,18 @@ fieldset label input {
   text-decoration: none;
 }
 
+.side-link .icon,
 .trash-link .icon {
   width: 16px;
   height: 16px;
 }
 
+.side-link:hover,
 .trash-link:hover {
   background: var(--surface-secondary);
 }
 
+.side-link[aria-current="page"],
 .trash-link[aria-current="page"] {
   background: var(--primary-subtle);
   color: var(--primary);
@@ -845,10 +849,12 @@ fieldset label input {
 
 /* --- Markdown: a note as it reads ------------------------------------------------ */
 
+/* Sizes in em, so all of it follows the one reading size. */
 .markdown {
-  max-width: 75ch;
+  max-width: 70ch;
   margin-bottom: var(--space-xl);
-  line-height: 1.65;
+  font-size: var(--text-reading);
+  line-height: var(--line-height-reading);
   overflow-wrap: anywhere;
 }
 
@@ -862,23 +868,28 @@ fieldset label input {
 .markdown h4,
 .markdown h5,
 .markdown h6 {
-  margin: var(--space-xl) 0 var(--space-sm);
+  margin: 1.8em 0 0.5em;
+  font-weight: var(--weight-semibold);
+  line-height: var(--line-height-tight);
 }
 
 .markdown h1 {
-  font-size: var(--text-section-title);
+  font-size: 1.6em;
 }
 
 .markdown h2 {
-  font-size: var(--text-card-title);
+  font-size: 1.3em;
 }
 
-.markdown h3,
+.markdown h3 {
+  font-size: 1.1em;
+}
+
 .markdown h4,
 .markdown h5,
 .markdown h6 {
   display: block;
-  font-size: var(--text-body);
+  font-size: 1em;
 }
 
 .markdown p,
@@ -887,17 +898,27 @@ fieldset label input {
 .markdown blockquote,
 .markdown pre,
 .markdown table {
-  margin: 0 0 var(--space-md);
+  margin: 0 0 1em;
 }
 
 .markdown ul,
 .markdown ol {
-  padding-left: var(--space-xl);
+  padding-left: 1.5em;
+}
+
+.markdown li + li,
+.markdown li > ul,
+.markdown li > ol {
+  margin-top: 0.25em;
 }
 
 .markdown li > ul,
 .markdown li > ol {
   margin-bottom: 0;
+}
+
+.markdown li::marker {
+  color: var(--muted);
 }
 
 /* Task lists: the boxes are shown, not ticked here (that is the editor's).
@@ -907,42 +928,70 @@ fieldset label input {
 }
 
 .markdown .task-list-item-checkbox {
-  margin: 0 var(--space-sm) 0 calc(-1 * var(--space-lg));
-  vertical-align: middle;
+  margin: 0 0.5em 0 -1.4em;
+  vertical-align: -0.1em;
+  accent-color: var(--primary);
 }
 
 .markdown blockquote {
-  padding: var(--space-xs) var(--space-lg);
+  padding: 0 0 0 1em;
   border-left: 3px solid var(--border-strong);
   color: var(--foreground-secondary);
 }
 
+.markdown code {
+  font-size: 0.875em;
+  border: 0;
+}
+
 .markdown pre {
-  padding: var(--space-md);
+  padding: var(--space-md) var(--space-lg);
   overflow-x: auto;
   background: var(--surface-secondary);
-  border: 1px solid var(--border);
   border-radius: var(--radius-md);
+  font-size: 0.875em;
+  line-height: var(--line-height);
   overflow-wrap: normal;
 }
 
 .markdown pre code {
   padding: 0;
   background: none;
-  border: 0;
+  font-size: inherit;
   overflow-wrap: normal;
 }
 
 .markdown hr {
-  margin: var(--space-xl) 0;
+  margin: 2em 0;
   border: 0;
   border-top: 1px solid var(--border);
 }
 
+/* A table in a note is part of the text: lines between the rows, no card. */
 .markdown table {
   display: block;
+  width: max-content;
   max-width: 100%;
   overflow-x: auto;
+  background: none;
+  border-radius: 0;
+  box-shadow: none;
+  font-size: 0.9375em;
+}
+
+.markdown th,
+.markdown td {
+  padding: var(--space-xs) var(--space-lg) var(--space-xs) 0;
+}
+
+.markdown th {
+  border-bottom-color: var(--border-strong);
+  color: var(--foreground);
+  font-size: inherit;
+}
+
+.markdown tr:last-child td {
+  border-bottom: 1px solid var(--border);
 }
 
 .markdown .footnotes {
@@ -1194,8 +1243,10 @@ span.wikilink-missing {
   border-bottom-color: var(--focus-ring);
 }
 
+/* The text lines up with the title; its padding (editor.js) sits outside. */
 .code-editor {
   min-width: 0;
+  margin-inline: calc(-1 * (var(--space-lg) + 1px));
 }
 
 /* A small menu under its button: a native popover, no script needed. */
@@ -1549,4 +1600,33 @@ span.wikilink-missing {
 
 .diff-gap {
   color: var(--muted);
+}
+
+/* --- The graph of notes (N6d) ------------------------------------------------ */
+
+/* graph.js reads its colours back from these properties, as the browser
+   computed them (light or dark): only tokens, as everywhere. */
+.graph {
+  display: block;
+  width: 100%;
+  height: 70vh;
+  min-height: 24rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--foreground); /* names */
+  caret-color: var(--primary); /* the current note, and what is pointed at */
+  column-rule-color: var(--muted); /* notes */
+  text-decoration-color: var(--border-strong); /* links */
+  font-family: var(--font-sans);
+  touch-action: none; /* a finger moves the graph, not the page */
+}
+
+.graph-list {
+  margin-top: var(--space-lg);
+}
+
+.graph-list ul {
+  margin: var(--space-sm) 0 0;
+  padding-left: var(--space-lg);
 }
