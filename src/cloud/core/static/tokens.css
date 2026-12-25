@@ -81,6 +81,8 @@
   --text-body: 14px;
   --text-secondary: 13px;
   --text-caption: 12px;
+  --text-reading: 16px; /* a note's own text: read at length, so larger */
+  --line-height-reading: 1.7;
   --weight-regular: 400;
   --weight-medium: 500;
   --weight-semibold: 600;

@@ -398,27 +398,32 @@ function start(form) {
 
 function theme() {
   return EditorView.theme({
+    // As the reading view: the text on the page, not in a box. The edge
+    // shows only on hover, and in the focus colour while typing.
     "&": {
       minHeight: "60vh",
       color: "var(--foreground)",
-      backgroundColor: "var(--surface)",
-      border: "1px solid var(--border)",
+      backgroundColor: "transparent",
+      border: "1px solid transparent",
       borderRadius: "var(--radius-md)",
-      fontSize: "15px",
+      fontSize: "var(--text-reading)",
     },
+    "&:hover": { borderColor: "var(--border)" },
     "&.cm-focused": {
-      outline: "2px solid var(--focus-ring)",
-      outlineOffset: "2px",
+      outline: "none",
+      borderColor: "var(--focus-ring)",
     },
     ".cm-scroller": {
       fontFamily: "var(--font-sans)",
-      lineHeight: "1.65",
+      lineHeight: "var(--line-height-reading)",
     },
     ".cm-content": {
-      padding: "var(--space-lg) var(--space-xl)",
+      padding: "var(--space-md) var(--space-lg)",
       caretColor: "var(--foreground)",
-      maxWidth: "75ch",
+      maxWidth: "70ch",
     },
+    // CodeMirror's own indent of each line: off, so the text lines up.
+    ".cm-line": { padding: "0" },
     ".cm-cursor": { borderLeftColor: "var(--foreground)" },
     // [[Links]]: Ctrl+click (Cmd+click) or Alt+Enter follows one.
     ".cm-wikilink": {
@@ -471,9 +476,9 @@ function theme() {
 
 function markdownStyle() {
   return HighlightStyle.define([
-    { tag: tags.heading1, fontSize: "1.6em", fontWeight: "700" },
-    { tag: tags.heading2, fontSize: "1.35em", fontWeight: "700" },
-    { tag: tags.heading3, fontSize: "1.15em", fontWeight: "600" },
+    { tag: tags.heading1, fontSize: "1.6em", fontWeight: "600" },
+    { tag: tags.heading2, fontSize: "1.3em", fontWeight: "600" },
+    { tag: tags.heading3, fontSize: "1.1em", fontWeight: "600" },
     {
       tag: [tags.heading4, tags.heading5, tags.heading6],
       fontWeight: "600",
@@ -485,7 +490,7 @@ function markdownStyle() {
     {
       tag: tags.monospace,
       fontFamily: "var(--font-mono)",
-      fontSize: "0.92em",
+      fontSize: "0.875em",
     },
     { tag: tags.quote, color: "var(--foreground-secondary)" },
     // The Markdown marks themselves (#, **, >, -): there, but quiet.
